@@ -114,6 +114,9 @@ describe('KudiCart Driver Partner Backend — Complete Domain & Security Test Su
       createdAddressIds.length = 0;
     }
     if (createdDriverProfileIds.length > 0) {
+      await prismaService.auditLog.deleteMany({
+        where: { entityId: { in: createdDriverProfileIds } },
+      });
       await prismaService.driverDocument.deleteMany({
         where: { driverId: { in: createdDriverProfileIds } },
       });
@@ -123,6 +126,9 @@ describe('KudiCart Driver Partner Backend — Complete Domain & Security Test Su
       createdDriverProfileIds.length = 0;
     }
     if (createdUserIds.length > 0) {
+      await prismaService.deviceToken.deleteMany({
+        where: { userId: { in: createdUserIds } },
+      });
       await prismaService.user.deleteMany({
         where: { id: { in: createdUserIds } },
       });
@@ -952,6 +958,211 @@ describe('KudiCart Driver Partner Backend — Complete Domain & Security Test Su
       const versionInfo = await profileService.getAppVersionStatus('1.0.0');
       expect(versionInfo.currentVersion).toBe('1.0.0');
       expect(typeof versionInfo.updateAvailable).toBe('boolean');
+    });
+  });
+
+  describe('10. Driver Self-Service Account Deletion & Anonymization', () => {
+    it('blocks account deletion with ConflictException while driver has an active order', async () => {
+      const suffix = Math.random().toString(36).slice(2, 6);
+      const userId = `${runId}_delblk_u_${suffix}`;
+      const profId = `${runId}_delblk_p_${suffix}`;
+      const addrId = `${runId}_delblk_addr_${suffix}`;
+      const orderId = `${runId}_delblk_ord_${suffix}`;
+      createdUserIds.push(userId);
+      createdDriverProfileIds.push(profId);
+      createdAddressIds.push(addrId);
+      createdOrderIds.push(orderId);
+
+      const drvPhone = `+919831${Math.floor(100000 + Math.random() * 899999)}`;
+      await prismaService.user.create({
+        data: {
+          id: userId,
+          firebaseUid: `fb_${userId}`,
+          name: 'Active Order Rider',
+          email: `${userId}@test.kudicart.in`,
+          phone: drvPhone,
+          role: 'DRIVER',
+          status: 'ACTIVE',
+        },
+      });
+      await prismaService.driverProfile.create({
+        data: {
+          id: profId,
+          userId,
+          fullName: 'Active Order Rider',
+          phone: drvPhone,
+          kycStatus: 'APPROVED',
+          isOnline: true,
+          currentLat: 12.9716,
+          currentLng: 77.5946,
+          currentHeading: 90,
+        },
+      });
+      await prismaService.address.create({
+        data: {
+          id: addrId,
+          userId: 'usr-1',
+          label: 'Home',
+          recipientName: 'Ananya Sharma',
+          recipientPhone: '+919845012890',
+          line1: '100 Feet Road, Indiranagar',
+          locality: 'Indiranagar',
+          city: 'Bengaluru',
+          state: 'Karnataka',
+          pincode: '560038',
+          latitude: 12.9784,
+          longitude: 77.6408,
+        },
+      });
+      await prismaService.order.create({
+        data: {
+          id: orderId,
+          orderNumber: `KC-DELBLK-${suffix}`,
+          customerId: 'usr-1',
+          vendorId: 'vend-1',
+          driverId: userId,
+          driverProfileId: profId,
+          addressId: addrId,
+          deliveryAddress: {
+            recipientName: 'Ananya Sharma',
+            line1: '100 Feet Road',
+            city: 'Bengaluru',
+          },
+          fulfillmentType: 'DARK_STORE',
+          status: 'OUT_FOR_DELIVERY',
+          paymentMethod: 'COD',
+          paymentStatus: 'PENDING',
+          itemTotal: 500,
+          taxes: 25,
+          grandTotal: 525,
+        },
+      });
+
+      await expect(profileService.deactivateAccount(userId)).rejects.toThrow(ConflictException);
+
+      const unchangedUser = await prismaService.user.findUnique({ where: { id: userId } });
+      expect(unchangedUser?.status).toBe('ACTIVE');
+    });
+
+    it('anonymizes PII, clears live GPS/online state, disables device tokens, and writes AuditLog when no active orders exist', async () => {
+      const suffix = Math.random().toString(36).slice(2, 6);
+      const userId = `${runId}_delok_u_${suffix}`;
+      const profId = `${runId}_delok_p_${suffix}`;
+      const addrId = `${runId}_delok_addr_${suffix}`;
+      const orderId = `${runId}_delok_ord_${suffix}`;
+      createdUserIds.push(userId);
+      createdDriverProfileIds.push(profId);
+      createdAddressIds.push(addrId);
+      createdOrderIds.push(orderId);
+
+      const drvPhone = `+919832${Math.floor(100000 + Math.random() * 899999)}`;
+      await prismaService.user.create({
+        data: {
+          id: userId,
+          firebaseUid: `fb_${userId}`,
+          name: 'Completed Order Rider',
+          email: `${userId}@test.kudicart.in`,
+          phone: drvPhone,
+          avatar: 'https://res.cloudinary.com/demo/image/upload/sample.jpg',
+          role: 'DRIVER',
+          status: 'ACTIVE',
+        },
+      });
+      await prismaService.driverProfile.create({
+        data: {
+          id: profId,
+          userId,
+          fullName: 'Completed Order Rider',
+          phone: drvPhone,
+          kycStatus: 'APPROVED',
+          isOnline: true,
+          availableSince: new Date(),
+          currentLat: 12.9716,
+          currentLng: 77.5946,
+          currentHeading: 180,
+        },
+      });
+      await prismaService.deviceToken.create({
+        data: {
+          userId,
+          role: 'DRIVER',
+          platform: 'android',
+          token: `fcm_${userId}_${suffix}`,
+          isActive: true,
+        },
+      });
+      await prismaService.address.create({
+        data: {
+          id: addrId,
+          userId: 'usr-1',
+          label: 'Home',
+          recipientName: 'Ananya Sharma',
+          recipientPhone: '+919845012890',
+          line1: '100 Feet Road, Indiranagar',
+          locality: 'Indiranagar',
+          city: 'Bengaluru',
+          state: 'Karnataka',
+          pincode: '560038',
+          latitude: 12.9784,
+          longitude: 77.6408,
+        },
+      });
+      await prismaService.order.create({
+        data: {
+          id: orderId,
+          orderNumber: `KC-DELOK-${suffix}`,
+          customerId: 'usr-1',
+          vendorId: 'vend-1',
+          driverId: userId,
+          driverProfileId: profId,
+          addressId: addrId,
+          deliveryAddress: {
+            recipientName: 'Ananya Sharma',
+            line1: '100 Feet Road',
+            city: 'Bengaluru',
+          },
+          fulfillmentType: 'DARK_STORE',
+          status: 'DELIVERED',
+          paymentMethod: 'COD',
+          paymentStatus: 'COMPLETED',
+          deliveredAt: new Date(),
+          itemTotal: 500,
+          taxes: 25,
+          grandTotal: 525,
+        },
+      });
+
+      const res = await profileService.deactivateAccount(userId);
+      expect(res.success).toBe(true);
+
+      const [updatedUser, updatedProfile, tokens, auditLogs, preservedOrder] = await Promise.all([
+        prismaService.user.findUnique({ where: { id: userId } }),
+        prismaService.driverProfile.findUnique({ where: { id: profId } }),
+        prismaService.deviceToken.findMany({ where: { userId } }),
+        prismaService.auditLog.findMany({
+          where: { entityId: profId, action: 'DRIVER_SELF_DELETED' },
+        }),
+        prismaService.order.findUnique({ where: { id: orderId } }),
+      ]);
+
+      expect(updatedUser?.status).toBe('DELETED');
+      expect(updatedUser?.name).toBe('Deleted Driver');
+      expect(updatedUser?.email).toBeNull();
+      expect(updatedUser?.phone).toBeNull();
+      expect(updatedUser?.avatar).toBeNull();
+      expect(updatedUser?.firebaseUid).toMatch(new RegExp(`^deleted:${userId}:\\d+$`));
+
+      expect(updatedProfile?.isOnline).toBe(false);
+      expect(updatedProfile?.currentLat).toBeNull();
+      expect(updatedProfile?.currentLng).toBeNull();
+      expect(updatedProfile?.currentHeading).toBeNull();
+
+      expect(tokens.length).toBe(1);
+      expect(tokens[0].isActive).toBe(false);
+
+      expect(auditLogs.length).toBe(1);
+      expect(auditLogs[0].action).toBe('DRIVER_SELF_DELETED');
+      expect(preservedOrder?.status).toBe('DELIVERED');
     });
   });
 });

@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   ServiceUnavailableException,
   Optional,
 } from '@nestjs/common';
@@ -772,6 +773,82 @@ export class DriverProfileService {
         longitude: dto.longitude,
         heading: dto.heading || 0,
       },
+    };
+  }
+
+  async deactivateAccount(userId?: string) {
+    const driver = await this.resolveDriver(userId);
+    if (!driver.user) {
+      throw new NotFoundException('Associated user account not found');
+    }
+
+    if (driver.user.status === 'DELETED') {
+      return {
+        success: true,
+        message: 'Driver account has already been deactivated.',
+      };
+    }
+
+    const activeOrder = await this.prisma.order.findFirst({
+      where: {
+        OR: [{ driverProfileId: driver.id }, { driverId: driver.userId }],
+        status: {
+          in: ['ASSIGNED', 'PICKED_UP', 'OUT_FOR_DELIVERY', 'RETURNING'],
+        },
+      },
+      select: { id: true, orderNumber: true, status: true },
+    });
+
+    if (activeOrder) {
+      throw new ConflictException(
+        `Cannot delete driver account while active order #${activeOrder.orderNumber} is ${activeOrder.status}. Complete or hand off all active deliveries first.`,
+      );
+    }
+
+    const anonymizedUid = `deleted:${driver.user.id}:${Date.now()}`;
+
+    await this.prisma.$transaction([
+      this.prisma.driverProfile.update({
+        where: { id: driver.id },
+        data: {
+          isOnline: false,
+          availableSince: null,
+          currentLat: null,
+          currentLng: null,
+          currentHeading: null,
+        },
+      }),
+      this.prisma.deviceToken.updateMany({
+        where: { userId: driver.user.id },
+        data: { isActive: false },
+      }),
+      this.prisma.user.update({
+        where: { id: driver.user.id },
+        data: {
+          status: 'DELETED',
+          name: 'Deleted Driver',
+          email: null,
+          phone: null,
+          avatar: null,
+          firebaseUid: anonymizedUid,
+        },
+      }),
+      this.prisma.auditLog.create({
+        data: {
+          userId: driver.user.id,
+          userEmail: driver.user.email,
+          userRole: driver.user.role,
+          action: 'DRIVER_SELF_DELETED',
+          entityType: 'DriverProfile',
+          entityId: driver.id,
+          details: 'Driver requested self-service account deactivation and PII anonymization',
+        },
+      }),
+    ]);
+
+    return {
+      success: true,
+      message: 'Driver account deactivated and personal profile details anonymized.',
     };
   }
 }

@@ -4,6 +4,7 @@ import {
   Put,
   Post,
   Patch,
+  Delete,
   Body,
   Param,
   Query,
@@ -168,5 +169,11 @@ export class DriverProfileController {
     @Body() body: UpdateLocationDto,
   ) {
     return this.profileService.updateLocation(user.driverId || user.id, body);
+  }
+
+  @Delete('me')
+  @HttpCode(HttpStatus.OK)
+  async deactivateAccount(@CurrentUser() user: AuthenticatedUser) {
+    return this.profileService.deactivateAccount(user.id);
   }
 }

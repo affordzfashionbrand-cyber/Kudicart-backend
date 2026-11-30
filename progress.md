@@ -105,8 +105,9 @@ No decision changes recorded.
 | 2026-11-02 | Customer Profile & Address Module | PostgreSQL Migration & Service Persistence | PASS | 129/129 unit tests passed (100% across 9 test suites); `nest build` exit code 0 |
 | 2026-11-03 | Address Coordinates & Tracking Policy | DB Sync, Haversine Serviceability & Driver Location Gating | PASS | 129/129 unit tests passed (100% across 9 test suites); `nest build` exit code 0 |
 | 2026-11-11 | Order Management Production Cutover (`DCR-006`..`DCR-011`) | `prisma migrate status`, `tsc --noEmit`, `nest build`, `npm test`, `openapi:generate`, `sync-contracts.js` | PASS | `4 migrations` up to date; `tsc --noEmit` & `nest build` exit 0; **15/15 test suites, 172/172 tests passed** against PostgreSQL including HTTP+WS `order-management.integration.spec.ts` (5/5), `admin.spec.ts` (46/46), `driver.spec.ts` (19/19), `app.spec.ts` (38/38), `tracking.spec.ts`, `e2e-delivery-tracking.spec.ts`, `payments*.spec.ts`; regenerated `openapi.json` & synced `order-contracts.ts` to all 3 clients |
+| 2026-11-30 | Play Store Compliance Remediation (Phases 2 & 4) | `npx tsc --noEmit`, `driver.spec.ts` Section 10 deletion tests | PASS | `DELETE /api/v1/driver/profile/me` (`driver-profile.controller.ts`, `driver-profile.service.ts`) verified in Phase 4: `npx tsc --noEmit` exit 0; `npx jest src/modules/driver/driver.spec.ts --testNamePattern="Driver Self-Service Account Deletion" --runInBand` exit 0 (2/2 Section 10 tests passed, 22 skipped). Phase 2 also verified `prisma generate` and `npm run build` exit 0. |
 
 ---
 
 # 8. Next Action
-Production Order Management backend APIs, state machine, PostgreSQL/outbox workers, single-port `/ws/tracking`, ledger, and audit logging are verified passing (`15/15` suites, `172/172` tests). Proceed with remaining Reporting/CSV & deployment verification.
+Production Order Management backend APIs, state machine, PostgreSQL/outbox workers, single-port `/ws/tracking`, ledger, audit logging, and Play Store self-service driver account deletion (`DELETE /api/v1/driver/profile/me`) are verified passing. Proceed with remaining Reporting/CSV & Play Console / deployment verification.
