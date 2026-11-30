@@ -94,6 +94,8 @@ model User {
   avatar       String?
   role         Role            @default(CUSTOMER)
   status       UserStatus      @default(ACTIVE)
+  adminRoleId  String?
+  adminRole    AdminRole?      @relation(fields: [adminRoleId], references: [id], onDelete: SetNull)
   createdAt    DateTime        @default(now())
   updatedAt    DateTime        @updatedAt
 
@@ -110,6 +112,7 @@ model User {
   notifications   Notification[]
   idempotencyKeys IdempotencyKey[]
   couponUsages    CouponUsage[]
+  adminSessions   AdminSession[]
 }
 
 model Address {
@@ -881,6 +884,11 @@ enum BannerApprovalStatus {
   REJECTED
 }
 
+enum BannerTargetApp {
+  CUSTOMER
+  DRIVER
+}
+
 enum DeepLinkActionType {
   CATEGORY
   PRODUCT
@@ -892,6 +900,7 @@ enum DeepLinkActionType {
 
 model HomeBanner {
   id               String               @id @default(uuid())
+  targetApp        BannerTargetApp      @default(CUSTOMER)
   placement        BannerPlacement      @default(HERO_CAROUSEL)
   tag              String?              // e.g. "DROP_04 • 00:28" or "TODAY'S LOOK"
   title1           String               // e.g. "Fashion,"
@@ -925,6 +934,7 @@ model HomeBanner {
   createdAt        DateTime             @default(now())
   updatedAt        DateTime             @updatedAt
 
+  @@index([targetApp, placement, isActive, displayOrder])
   @@index([placement, isActive, displayOrder])
   @@index([vendorId, status])
   @@index([status, isActive, displayOrder])
@@ -984,4 +994,49 @@ model HomeSectionItem {
   updatedAt       DateTime           @updatedAt
 
   @@index([sectionConfigId, isActive, displayOrder])
+}
+
+model AdminRole {
+  id                String                @id @default(uuid())
+  name              String                @unique
+  slug              String                @unique
+  description       String                @default("")
+  isSystemProtected Boolean               @default(false)
+  permissions       AdminRolePermission[]
+  users             User[]
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+}
+
+model AdminRolePermission {
+  id        String    @id @default(uuid())
+  roleId    String
+  role      AdminRole @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  moduleKey String
+  actions   Json
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@unique([roleId, moduleKey])
+  @@index([roleId])
+}
+
+model AdminSession {
+  id           String    @id @default(uuid())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email        String
+  role         String
+  ipAddress    String?
+  userAgent    String?
+  deviceLabel  String?
+  tokenJti     String    @unique
+  isActive     Boolean   @default(true)
+  loginAt      DateTime  @default(now())
+  lastSeenAt   DateTime  @default(now())
+  logoutAt     DateTime?
+  logoutReason String?
+
+  @@index([userId, isActive, loginAt])
+  @@index([loginAt])
 }

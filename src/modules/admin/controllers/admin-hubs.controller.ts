@@ -28,13 +28,26 @@ export class AdminHubsController {
   constructor(private readonly prisma: PrismaService) {}
 
   @Get()
-  async listActiveHubs(@Query('includeInactive') includeInactive?: string) {
+  async listActiveHubs(
+    @Query('includeInactive') includeInactive?: string,
+    @Query('search') search?: string,
+  ) {
     if (!this.prisma.isConnectedToDb) {
       throw new ServiceUnavailableException('Database connection unavailable');
     }
 
+    const where: any = includeInactive === 'true' ? {} : { isActive: true };
+    if (search && search.trim()) {
+      const q = search.trim();
+      where.OR = [
+        { name: { contains: q, mode: 'insensitive' } },
+        { locality: { contains: q, mode: 'insensitive' } },
+        { address: { contains: q, mode: 'insensitive' } },
+      ];
+    }
+
     const dbHubs = await this.prisma.darkStoreHub.findMany({
-      where: includeInactive === 'true' ? {} : { isActive: true },
+      where,
       orderBy: { name: 'asc' },
     });
 

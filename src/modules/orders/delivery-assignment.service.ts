@@ -103,8 +103,10 @@ export class DeliveryAssignmentService {
     }> = await tx.$queryRaw`
       SELECT dp.id, dp."userId", dp."fullName", dp.phone
       FROM "DriverProfile" dp
+      INNER JOIN "User" u ON u.id = dp."userId"
       WHERE dp."kycStatus" = 'APPROVED'
         AND dp."isOnline" = true
+        AND u.status = 'ACTIVE'
         AND NOT (dp.id = ANY(${excludedIds}::text[]))
       ORDER BY
         (

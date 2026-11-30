@@ -9,4 +9,9 @@ export class HomeContentController {
   async getLayout(@Query('gender') gender?: string) {
     return this.homeContentService.getPublicLayout(gender);
   }
+
+  @Get('driver-banners')
+  async getDriverBanners() {
+    return this.homeContentService.getDriverBanners();
+  }
 }

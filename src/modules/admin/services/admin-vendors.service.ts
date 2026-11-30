@@ -163,6 +163,23 @@ export class AdminVendorsService {
       throw new ServiceUnavailableException('Firebase Admin Service is not initialized.');
     }
 
+    let assignedRoleId: string | null = null;
+    const requestedRole = (dto.roleId || dto.role || '').trim();
+    if (typeof (this.prisma as any).adminRole?.findFirst === 'function') {
+      const matchedRole = await this.prisma.adminRole.findFirst({
+        where: requestedRole
+          ? {
+              OR: [
+                { id: requestedRole },
+                { slug: requestedRole.toLowerCase().replace(/[^a-z0-9]+/g, '-') },
+                { name: { equals: requestedRole, mode: 'insensitive' } },
+              ],
+            }
+          : { slug: 'vendor-boutique-manager' },
+      });
+      assignedRoleId = matchedRole?.id || null;
+    }
+
     const { vendor } = await this.prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
         data: {
@@ -170,6 +187,7 @@ export class AdminVendorsService {
           email: normalizedEmail,
           phone: cleanPhone,
           role: 'VENDOR',
+          ...(assignedRoleId ? { adminRoleId: assignedRoleId } : {}),
           firebaseUid,
           status: 'ACTIVE',
         },
@@ -259,57 +277,55 @@ export class AdminVendorsService {
   async listVendors(query: AdminQueryDto) {
     this.ensureDb();
 
-    const [dbVendors, dossiers] = await Promise.all([
+    const where: any = {
+      id: { not: 'vend-affordz-official' },
+    };
+
+    if (query.search && query.search.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { storeName: { contains: q, mode: 'insensitive' } },
+        { contactPerson: { contains: q, mode: 'insensitive' } },
+        { id: { contains: q, mode: 'insensitive' } },
+        { phone: { contains: q, mode: 'insensitive' } },
+        { user: { email: { contains: q, mode: 'insensitive' } } },
+        { user: { name: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
+
+    if (query.status && query.status !== 'ALL') {
+      if (query.status === 'PENDING') {
+        where.status = { in: ['PENDING', 'PENDING_REVIEW', 'DOCS_SUBMITTED', 'KYC_PENDING'] };
+      } else {
+        where.status = query.status;
+      }
+    }
+
+    if (query.category && query.category !== 'ALL') {
+      where.category = query.category;
+    }
+
+    const page = Math.max(Number(query.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(query.limit) || 10, 1), 100);
+    const skip = (page - 1) * limit;
+
+    const [total, dbVendors, dossiers] = await Promise.all([
+      this.prisma.vendor.count({ where }),
       this.prisma.vendor.findMany({
-        where: {
-          id: { not: 'vend-affordz-official' },
-        },
+        where,
         include: {
           user: true,
           categoryCommissions: { include: { category: true } },
           _count: { select: { products: true } },
         },
         orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
       }),
       this.getVendorDossiers(),
     ]);
 
-    let vendors = dbVendors.map((v) => this.formatVendor(v, dossiers[v.id]));
-
-    if (query.search && query.search.trim()) {
-      const q = query.search.toLowerCase().trim();
-      vendors = vendors.filter(
-        (v) =>
-          v.storeName.toLowerCase().includes(q) ||
-          v.ownerName.toLowerCase().includes(q) ||
-          v.email.toLowerCase().includes(q) ||
-          v.vendorNumber.toLowerCase().includes(q) ||
-          v.id.toLowerCase().includes(q),
-      );
-    }
-
-    if (query.status && query.status !== 'ALL') {
-      if (query.status === 'PENDING') {
-        vendors = vendors.filter(
-          (v) =>
-            v.status === 'PENDING_REVIEW' ||
-            v.status === 'DOCS_SUBMITTED' ||
-            v.status === 'KYC_PENDING',
-        );
-      } else {
-        vendors = vendors.filter((v) => v.status === query.status);
-      }
-    }
-
-    if (query.category && query.category !== 'ALL') {
-      vendors = vendors.filter((v) => v.category === query.category);
-    }
-
-    const total = vendors.length;
-    const page = Math.max(Number(query.page) || 1, 1);
-    const limit = Math.min(Math.max(Number(query.limit) || 10, 1), 100);
-    const startIndex = (page - 1) * limit;
-    const paginated = vendors.slice(startIndex, startIndex + limit);
+    const paginated = dbVendors.map((v) => this.formatVendor(v, dossiers[v.id]));
 
     return {
       data: paginated,

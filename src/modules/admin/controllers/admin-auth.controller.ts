@@ -21,6 +21,23 @@ import { Role } from '../../../common/enums/role.enum';
 import { CurrentUser, AuthenticatedUser } from '../../../common/decorators/current-user.decorator';
 import { RateLimit } from '../../../common/decorators/rate-limit.decorator';
 import { RateLimitGuard } from '../../../common/guards/rate-limit.guard';
+import { verifyJwtToken } from '../../../common/utils/crypto.util';
+
+function extractClientIp(req: Request): string {
+  return (
+    req.headers['x-forwarded-for']?.toString().split(',')[0].trim() ||
+    req.socket.remoteAddress ||
+    '127.0.0.1'
+  );
+}
+
+function extractJti(req: Request): string | undefined {
+  const authHeader = req.headers?.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return undefined;
+  const token = authHeader.substring(7).trim();
+  const parsed = verifyJwtToken(token);
+  return parsed.valid && parsed.payload?.jti ? String(parsed.payload.jti) : undefined;
+}
 
 @Controller('api/v1/admin/auth')
 export class AdminAuthController {
@@ -29,13 +46,9 @@ export class AdminAuthController {
   @Post('login')
   @HttpCode(HttpStatus.OK)
   @UseGuards(RateLimitGuard)
-  @RateLimit({ points: 5, duration: 60 }) // Max 5 login attempts per minute
+  @RateLimit({ points: 5, duration: 60 })
   async login(@Body() dto: AdminLoginDto, @Req() req: Request) {
-    const clientIp =
-      req.headers['x-forwarded-for']?.toString().split(',')[0].trim() ||
-      req.socket.remoteAddress;
-    const userAgent = req.headers['user-agent'];
-    return this.authService.login(dto, clientIp, userAgent);
+    return this.authService.login(dto, extractClientIp(req), req.headers['user-agent']);
   }
 
   @Post('firebase/login')
@@ -43,11 +56,11 @@ export class AdminAuthController {
   @UseGuards(RateLimitGuard)
   @RateLimit({ points: 10, duration: 60 })
   async firebaseLogin(@Body() dto: FirebaseLoginDto, @Req() req: Request) {
-    const clientIp =
-      req.headers['x-forwarded-for']?.toString().split(',')[0].trim() ||
-      req.socket.remoteAddress;
-    const userAgent = req.headers['user-agent'];
-    return this.authService.loginFirebase(dto.idToken, clientIp, userAgent);
+    return this.authService.loginFirebase(
+      dto.idToken,
+      extractClientIp(req),
+      req.headers['user-agent'],
+    );
   }
 
   @Post('login-firebase')
@@ -75,12 +88,32 @@ export class AdminAuthController {
     return this.authService.updateProfile(user.id, dto);
   }
 
+  @Post('rotate-token')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(FirebaseAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN)
+  async rotateToken(@CurrentUser() user: AuthenticatedUser, @Req() req: Request) {
+    return this.authService.rotateSessionToken(
+      user.id,
+      extractClientIp(req),
+      req.headers['user-agent'],
+      extractJti(req),
+    );
+  }
+
+  @Post('revoke-sessions')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(FirebaseAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN)
+  async revokeSessions(@CurrentUser() user: AuthenticatedUser) {
+    return this.authService.revokeAllSessions(user.id);
+  }
+
   @Post('logout')
   @HttpCode(HttpStatus.OK)
   @UseGuards(FirebaseAuthGuard, RolesGuard)
   @Roles(Role.ADMIN)
-  async logout(@CurrentUser() user: AuthenticatedUser) {
-    return this.authService.logout(user.id);
+  async logout(@CurrentUser() user: AuthenticatedUser, @Req() req: Request) {
+    return this.authService.logout(user.id, extractJti(req));
   }
 }
-

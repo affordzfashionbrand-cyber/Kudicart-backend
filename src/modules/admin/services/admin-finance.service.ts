@@ -22,31 +22,55 @@ export class AdminFinanceService {
     this.ensureDbConnected();
     const page = Number(query.page) || 1;
     const limit = Number(query.limit) || 20;
+    const skip = (page - 1) * limit;
 
     const where: any = {};
     if (query.status && query.status !== 'ALL') {
       where.status = query.status;
     }
 
-    const txns = await this.prisma.paymentTransaction.findMany({
-      where,
-      include: {
-        order: {
-          include: {
-            customer: { select: { id: true, name: true, email: true } },
-          },
-        },
-        checkoutGroup: {
-          include: {
-            customer: { select: { id: true, name: true, email: true } },
-            orders: { select: { id: true, orderNumber: true, paymentMethod: true } },
-          },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    if (query.method && query.method !== 'ALL') {
+      where.method = { contains: query.method, mode: 'insensitive' };
+    }
 
-    let mapped = txns.map((t) => {
+    if (query.search && query.search.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { paymentId: { contains: q, mode: 'insensitive' } },
+        { razorpayOrderId: { contains: q, mode: 'insensitive' } },
+        { orderId: { contains: q, mode: 'insensitive' } },
+        { checkoutGroupId: { contains: q, mode: 'insensitive' } },
+        { order: { orderNumber: { contains: q, mode: 'insensitive' } } },
+        { order: { customer: { name: { contains: q, mode: 'insensitive' } } } },
+        { checkoutGroup: { groupNumber: { contains: q, mode: 'insensitive' } } },
+        { checkoutGroup: { customer: { name: { contains: q, mode: 'insensitive' } } } },
+      ];
+    }
+
+    const [total, txns] = await Promise.all([
+      this.prisma.paymentTransaction.count({ where }),
+      this.prisma.paymentTransaction.findMany({
+        where,
+        include: {
+          order: {
+            include: {
+              customer: { select: { id: true, name: true, email: true } },
+            },
+          },
+          checkoutGroup: {
+            include: {
+              customer: { select: { id: true, name: true, email: true } },
+              orders: { select: { id: true, orderNumber: true, paymentMethod: true } },
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+    ]);
+
+    const paginated = txns.map((t) => {
       const customerName =
         t.order?.customer?.name || t.checkoutGroup?.customer?.name || 'Customer';
       const orderRef =
@@ -74,26 +98,6 @@ export class AdminFinanceService {
         updatedAt: t.updatedAt.toISOString(),
       };
     });
-
-    if (query.method && query.method !== 'ALL') {
-      mapped = mapped.filter((p) =>
-        p.method.toLowerCase().includes(query.method!.toLowerCase()),
-      );
-    }
-
-    if (query.search && query.search.trim()) {
-      const q = query.search.toLowerCase().trim();
-      mapped = mapped.filter(
-        (p) =>
-          p.paymentId.toLowerCase().includes(q) ||
-          (p.razorpayOrderId || '').toLowerCase().includes(q) ||
-          p.customerName.toLowerCase().includes(q) ||
-          String(p.orderNumber).toLowerCase().includes(q),
-      );
-    }
-
-    const total = mapped.length;
-    const paginated = mapped.slice((page - 1) * limit, page * limit);
 
     return {
       data: paginated,

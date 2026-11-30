@@ -121,43 +121,55 @@ export class AdminCatalogService {
   async listCategories(query: AdminQueryDto) {
     this.ensureDb();
 
+    const where: any = {};
+    if (query.search && query.search.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { name: { contains: q, mode: 'insensitive' } },
+        { code: { contains: q, mode: 'insensitive' } },
+        { slug: { contains: q, mode: 'insensitive' } },
+        { description: { contains: q, mode: 'insensitive' } },
+      ];
+    }
+    if (query.status && query.status !== 'ALL') {
+      where.isActive = query.status === 'ACTIVE';
+    }
+
     const rows = await this.prisma.category.findMany({
+      where,
       include: {
-        parent: true,
+        parent: {
+          include: {
+            parent: true,
+          },
+        },
         _count: { select: { products: true } },
       },
-      orderBy: [{ displayOrder: 'asc' }, { name: 'asc' }],
+      orderBy: [{ level: 'asc' }, { displayOrder: 'asc' }, { name: 'asc' }],
     });
 
-    let categories = rows.map((c) => ({
-      id: c.id,
-      code: c.code || `CAT-${c.id.toUpperCase()}`,
-      name: c.name,
-      slug: c.slug || c.id,
-      description: c.description || `${c.name} apparel category and curated collections.`,
-      productCount: c._count?.products ?? 0,
-      status: (c.isActive ? 'ACTIVE' : 'INACTIVE') as 'ACTIVE' | 'INACTIVE',
-      parentCategory: c.parent?.name || undefined,
-      parentId: c.parentId || null,
-      level: c.level,
-      displayOrder: c.displayOrder || 0,
-      createdAt: c.createdAt.toISOString(),
-    }));
-
-    if (query.search && query.search.trim()) {
-      const q = query.search.toLowerCase().trim();
-      categories = categories.filter(
-        (c) =>
-          c.name.toLowerCase().includes(q) ||
-          c.code.toLowerCase().includes(q) ||
-          c.slug.toLowerCase().includes(q) ||
-          c.description.toLowerCase().includes(q),
-      );
-    }
-
-    if (query.status && query.status !== 'ALL') {
-      categories = categories.filter((c) => c.status === query.status);
-    }
+    const categories = rows.map((c) => {
+      const pathParts: string[] = [];
+      if (c.parent?.parent?.name) pathParts.push(c.parent.parent.name);
+      if (c.parent?.name) pathParts.push(c.parent.name);
+      pathParts.push(c.name);
+      return {
+        id: c.id,
+        code: c.code || `CAT-${c.id.toUpperCase()}`,
+        name: c.name,
+        slug: c.slug || c.id,
+        description: c.description || `${c.name} apparel category and curated collections.`,
+        image: c.image || null,
+        productCount: c._count?.products ?? 0,
+        status: (c.isActive ? 'ACTIVE' : 'INACTIVE') as 'ACTIVE' | 'INACTIVE',
+        parentCategory: c.parent?.name || undefined,
+        parentId: c.parentId || null,
+        level: c.level || 1,
+        hierarchyPath: pathParts.join(' → '),
+        displayOrder: c.displayOrder || 0,
+        createdAt: c.createdAt.toISOString(),
+      };
+    });
 
     return {
       data: categories,
@@ -169,7 +181,7 @@ export class AdminCatalogService {
     this.ensureDb();
 
     const cleanCode = dto.code.trim().toUpperCase();
-    const cleanSlug = (dto.slug || dto.name.toLowerCase().replace(/\s+/g, '-')).trim();
+    const cleanSlug = (dto.slug || dto.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')).trim();
 
     const existing = await this.prisma.category.findFirst({
       where: {
@@ -186,18 +198,35 @@ export class AdminCatalogService {
     }
 
     let parentCategoryRecord: any = null;
-    if (dto.parentCategory && dto.parentCategory.trim()) {
-      const pTerm = dto.parentCategory.trim();
+    const parentLookup = dto.parentId?.trim() || dto.parentCategory?.trim();
+    if (parentLookup) {
       parentCategoryRecord = await this.prisma.category.findFirst({
         where: {
           OR: [
-            { id: pTerm },
-            { code: { equals: pTerm, mode: 'insensitive' } },
-            { name: { equals: pTerm, mode: 'insensitive' } },
-            { slug: pTerm },
+            { id: parentLookup },
+            { code: { equals: parentLookup, mode: 'insensitive' } },
+            { name: { equals: parentLookup, mode: 'insensitive' } },
+            { slug: parentLookup },
           ],
         },
       });
+      if (!parentCategoryRecord) {
+        throw new BadRequestException(`Parent category '${parentLookup}' was not found.`);
+      }
+      if ((parentCategoryRecord.level || 1) >= 3) {
+        throw new BadRequestException(
+          'Maximum category depth is 3 levels (Main Category → Sub Category → Sub-Sub Category).',
+        );
+      }
+    }
+
+    const computedLevel = parentCategoryRecord ? (parentCategoryRecord.level || 1) + 1 : 1;
+    if (dto.level && dto.level !== computedLevel) {
+      throw new BadRequestException(
+        computedLevel === 1
+          ? 'Top-level Main Category cannot have a parent.'
+          : `Selected parent requires category level ${computedLevel}.`,
+      );
     }
 
     const created = await this.prisma.$transaction(async (tx) => {
@@ -207,23 +236,33 @@ export class AdminCatalogService {
           name: dto.name.trim(),
           slug: cleanSlug,
           description: dto.description || '',
+          image: dto.image?.trim() || null,
           parentId: parentCategoryRecord?.id || null,
-          level: parentCategoryRecord ? (parentCategoryRecord.level || 1) + 1 : 1,
+          level: computedLevel,
           isActive: dto.status !== 'INACTIVE',
           displayOrder: dto.displayOrder ?? 0,
         },
-        include: { parent: true, _count: { select: { products: true } } },
+        include: {
+          parent: { include: { parent: true } },
+          _count: { select: { products: true } },
+        },
       });
 
       await this.writeAudit(tx, actorId, actorName, 'CATEGORY_CREATED', 'Category', row.id, {
         code: row.code,
         name: row.name,
         slug: row.slug,
+        level: row.level,
         parentCategory: row.parent?.name || null,
       });
 
       return row;
     });
+
+    const pathParts: string[] = [];
+    if (created.parent?.parent?.name) pathParts.push(created.parent.parent.name);
+    if (created.parent?.name) pathParts.push(created.parent.name);
+    pathParts.push(created.name);
 
     const formatted = {
       id: created.id,
@@ -231,9 +270,13 @@ export class AdminCatalogService {
       name: created.name,
       slug: created.slug,
       description: created.description || '',
+      image: created.image || null,
       productCount: created._count?.products ?? 0,
       status: created.isActive ? 'ACTIVE' : 'INACTIVE',
       parentCategory: created.parent?.name || null,
+      parentId: created.parentId || null,
+      level: created.level,
+      hierarchyPath: pathParts.join(' → '),
       displayOrder: created.displayOrder,
       createdAt: created.createdAt.toISOString(),
       updatedAt: created.updatedAt.toISOString(),
@@ -262,25 +305,36 @@ export class AdminCatalogService {
 
     let parentId = existing.parentId;
     let level = existing.level;
-    if (dto.parentCategory !== undefined) {
-      if (!dto.parentCategory || !dto.parentCategory.trim()) {
+    const hasParentChange = dto.parentId !== undefined || dto.parentCategory !== undefined;
+    if (hasParentChange) {
+      const pTerm = (dto.parentId ?? dto.parentCategory ?? '').trim();
+      if (!pTerm) {
         parentId = null;
         level = 1;
       } else {
-        const pTerm = dto.parentCategory.trim();
+        if (pTerm === existing.id) {
+          throw new BadRequestException('A category cannot be its own parent.');
+        }
         const pRec = await this.prisma.category.findFirst({
           where: {
             OR: [
               { id: pTerm },
               { code: { equals: pTerm, mode: 'insensitive' } },
               { name: { equals: pTerm, mode: 'insensitive' } },
+              { slug: pTerm },
             ],
           },
         });
-        if (pRec) {
-          parentId = pRec.id;
-          level = (pRec.level || 1) + 1;
+        if (!pRec) {
+          throw new BadRequestException(`Parent category '${pTerm}' was not found.`);
         }
+        if ((pRec.level || 1) >= 3) {
+          throw new BadRequestException(
+            'Maximum category depth is 3 levels (Main Category → Sub Category → Sub-Sub Category).',
+          );
+        }
+        parentId = pRec.id;
+        level = (pRec.level || 1) + 1;
       }
     }
 
@@ -289,14 +343,19 @@ export class AdminCatalogService {
         where: { id: existing.id },
         data: {
           ...(dto.name ? { name: dto.name.trim() } : {}),
+          ...(dto.code ? { code: dto.code.trim().toUpperCase() } : {}),
           ...(dto.slug ? { slug: dto.slug.trim() } : {}),
           ...(dto.description !== undefined ? { description: dto.description } : {}),
+          ...(dto.image !== undefined ? { image: dto.image?.trim() || null } : {}),
           ...(dto.status ? { isActive: dto.status !== 'INACTIVE' } : {}),
           ...(dto.displayOrder !== undefined ? { displayOrder: dto.displayOrder } : {}),
           parentId,
           level,
         },
-        include: { parent: true, _count: { select: { products: true } } },
+        include: {
+          parent: { include: { parent: true } },
+          _count: { select: { products: true } },
+        },
       });
 
       await this.writeAudit(tx, actorId, actorName, 'CATEGORY_UPDATED', 'Category', row.id, {
@@ -308,15 +367,24 @@ export class AdminCatalogService {
       return row;
     });
 
+    const pathParts: string[] = [];
+    if (updated.parent?.parent?.name) pathParts.push(updated.parent.parent.name);
+    if (updated.parent?.name) pathParts.push(updated.parent.name);
+    pathParts.push(updated.name);
+
     const formatted = {
       id: updated.id,
       code: updated.code,
       name: updated.name,
       slug: updated.slug,
       description: updated.description || '',
+      image: updated.image || null,
       productCount: updated._count?.products ?? 0,
       status: updated.isActive ? 'ACTIVE' : 'INACTIVE',
       parentCategory: updated.parent?.name || null,
+      parentId: updated.parentId || null,
+      level: updated.level,
+      hierarchyPath: pathParts.join(' → '),
       displayOrder: updated.displayOrder,
       createdAt: updated.createdAt.toISOString(),
       updatedAt: updated.updatedAt.toISOString(),
@@ -370,72 +438,82 @@ export class AdminCatalogService {
   async listProducts(query: AdminQueryDto) {
     this.ensureDb();
 
-    const rows = await this.prisma.product.findMany({
-      include: {
-        vendor: true,
-        category: true,
-        darkStoreHub: true,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    let products = rows.map((p) => this.formatProduct(p));
+    const where: any = {};
 
     if (query.search && query.search.trim()) {
-      const q = query.search.toLowerCase().trim();
-      products = products.filter(
-        (p) =>
-          p.title.toLowerCase().includes(q) ||
-          p.brand.toLowerCase().includes(q) ||
-          p.sku.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q) ||
-          p.vendorName.toLowerCase().includes(q),
-      );
+      const q = query.search.trim();
+      where.OR = [
+        { title: { contains: q, mode: 'insensitive' } },
+        { brand: { contains: q, mode: 'insensitive' } },
+        { sku: { contains: q, mode: 'insensitive' } },
+        { category: { name: { contains: q, mode: 'insensitive' } } },
+        { vendor: { storeName: { contains: q, mode: 'insensitive' } } },
+      ];
     }
 
     if (query.category && query.category !== 'ALL') {
-      const catQ = query.category.toLowerCase();
-      products = products.filter(
-        (p) =>
-          p.category.toLowerCase() === catQ ||
-          (p.categoryId && p.categoryId.toLowerCase() === catQ),
-      );
+      const catQ = query.category.trim();
+      where.AND = [
+        ...(where.AND || []),
+        {
+          OR: [
+            { categoryId: catQ },
+            { category: { name: { equals: catQ, mode: 'insensitive' } } },
+          ],
+        },
+      ];
     }
 
     if (query.vendor && query.vendor !== 'ALL') {
-      products = products.filter(
-        (p) =>
-          p.vendorName.toLowerCase() === query.vendor!.toLowerCase() ||
-          p.vendorId === query.vendor,
-      );
+      const vQ = query.vendor.trim();
+      where.AND = [
+        ...(where.AND || []),
+        {
+          OR: [
+            { vendorId: vQ },
+            { vendor: { storeName: { equals: vQ, mode: 'insensitive' } } },
+          ],
+        },
+      ];
     }
 
     const fulfillmentFilter = query.fulfillmentType || (query as any).fulfillment;
     if (fulfillmentFilter && fulfillmentFilter !== 'ALL') {
-      products = products.filter((p) => p.fulfillmentType === fulfillmentFilter);
+      where.fulfillmentType = fulfillmentFilter;
     }
 
     if (query.status && query.status !== 'ALL') {
       if (query.status === 'LOW_STOCK') {
-        products = products.filter((p) => p.stockStatus === 'LOW_STOCK');
+        where.stockQuantity = { gt: 0, lte: 5 };
       } else if (query.status === 'OUT_OF_STOCK') {
-        products = products.filter((p) => p.stockStatus === 'OUT_OF_STOCK');
-      } else if (query.status === 'ACTIVE') {
-        products = products.filter((p) => p.listingStatus === 'ACTIVE');
+        where.stockQuantity = { lte: 0 };
       } else if (query.status === 'DRAFT') {
-        products = products.filter(
-          (p) => p.listingStatus === 'DRAFT' || p.listingStatus === 'REVIEW',
-        );
+        where.listingStatus = { in: ['DRAFT', 'REVIEW'] };
       } else {
-        products = products.filter((p) => p.listingStatus === query.status);
+        where.listingStatus = query.status;
       }
     }
 
-    const total = products.length;
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.max(1, Number(query.limit) || 20);
-    const startIndex = (page - 1) * limit;
-    const paginatedProducts = products.slice(startIndex, startIndex + limit);
+    const skip = (page - 1) * limit;
+
+    const [total, rows] = await Promise.all([
+      this.prisma.product.count({ where }),
+      this.prisma.product.findMany({
+        where,
+        include: {
+          vendor: true,
+          category: true,
+          darkStoreHub: true,
+        },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+    ]);
+
+    const paginatedProducts = rows.map((p) => this.formatProduct(p));
 
     return {
       data: paginatedProducts,
@@ -796,27 +874,37 @@ export class AdminCatalogService {
   async listCoupons(query: AdminQueryDto) {
     this.ensureDb();
 
+    const now = new Date();
+    const where: any = {};
+
+    if (query.search && query.search.trim()) {
+      where.code = { contains: query.search.trim(), mode: 'insensitive' };
+    }
+
+    if (query.status && query.status !== 'ALL') {
+      if (query.status === 'INACTIVE') {
+        where.isActive = false;
+      } else if (query.status === 'EXPIRED') {
+        where.isActive = true;
+        where.endDate = { lt: now };
+      } else if (query.status === 'ACTIVE') {
+        where.isActive = true;
+        where.endDate = { gte: now };
+      }
+    }
+
     const rows = await this.prisma.coupon.findMany({
+      where,
       orderBy: { createdAt: 'desc' },
     });
 
-    const now = new Date();
-    let coupons = rows.map((c) => {
+    const coupons = rows.map((c) => {
       const isExpired = c.endDate < now;
       return {
         ...c,
         status: !c.isActive ? 'INACTIVE' : isExpired ? 'EXPIRED' : 'ACTIVE',
       };
     });
-
-    if (query.search && query.search.trim()) {
-      const q = query.search.toLowerCase().trim();
-      coupons = coupons.filter((c) => c.code.toLowerCase().includes(q));
-    }
-
-    if (query.status && query.status !== 'ALL') {
-      coupons = coupons.filter((c) => c.status === query.status);
-    }
 
     return {
       data: coupons,

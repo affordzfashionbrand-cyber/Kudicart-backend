@@ -20,6 +20,11 @@ export const CANONICAL_SUPPORT_CATEGORIES = [
   'PRODUCT_QUALITY',
   'ACCOUNT',
   'GENERAL',
+  'PAYOUT',
+  'SHIFT',
+  'VEHICLE',
+  'KYC',
+  'DISPATCH',
 ] as const;
 
 export type CanonicalSupportCategory = (typeof CANONICAL_SUPPORT_CATEGORIES)[number];
@@ -51,6 +56,18 @@ const CATEGORY_ALIAS_MAP: Record<string, CanonicalSupportCategory> = {
   'ACCOUNT & APP': 'ACCOUNT',
   ACCOUNT_APP: 'ACCOUNT',
   PROFILE: 'ACCOUNT',
+  PAYOUT: 'PAYOUT',
+  EARNINGS: 'PAYOUT',
+  'PAYOUTS & EARNINGS': 'PAYOUT',
+  SETTLEMENT: 'PAYOUT',
+  SHIFT: 'SHIFT',
+  DUTY: 'SHIFT',
+  VEHICLE: 'VEHICLE',
+  KYC: 'KYC',
+  DOCUMENTS: 'KYC',
+  VERIFICATION: 'KYC',
+  DISPATCH: 'DISPATCH',
+  ASSIGNMENT: 'DISPATCH',
   GENERAL: 'GENERAL',
   OTHER: 'GENERAL',
 };
@@ -68,19 +85,34 @@ export class SupportService {
     }
   }
 
-  private async resolveCanonicalUserId(userId: string): Promise<string> {
+  private async resolveCanonicalUser(
+    userId: string,
+  ): Promise<{ id: string; role: string; isDriver: boolean }> {
     const user = await this.prisma.user.findFirst({
       where: {
         OR: [{ id: userId }, { firebaseUid: userId }],
       },
-      select: { id: true },
+      select: {
+        id: true,
+        role: true,
+        driverProfile: { select: { id: true } },
+      },
     });
 
     if (!user) {
-      throw new NotFoundException('Authenticated customer profile not found.');
+      throw new NotFoundException('Authenticated user profile not found.');
     }
 
-    return user.id;
+    return {
+      id: user.id,
+      role: user.role,
+      isDriver: user.role === Role.DRIVER || Boolean(user.driverProfile),
+    };
+  }
+
+  private async resolveCanonicalUserId(userId: string): Promise<string> {
+    const resolved = await this.resolveCanonicalUser(userId);
+    return resolved.id;
   }
 
   private normalizeCategory(rawCategory: string): CanonicalSupportCategory {
@@ -111,7 +143,8 @@ export class SupportService {
   async createTicket(userId: string, dto: CreateTicketDto) {
     this.ensureDbConnected();
 
-    const canonicalUserId = await this.resolveCanonicalUserId(userId);
+    const canonicalUser = await this.resolveCanonicalUser(userId);
+    const canonicalUserId = canonicalUser.id;
     const category = this.normalizeCategory(dto.category);
     const priority = this.normalizePriority(dto.priority);
 
@@ -171,16 +204,18 @@ export class SupportService {
     });
 
     if (this.notificationsService) {
+      const sourceTag = canonicalUser.isDriver ? 'Driver Support' : 'Customer Support';
       void this.notificationsService
         .sendNotification({
           recipientRole: Role.ADMIN,
           category: 'ALERT',
-          title: `New Support Ticket #${created.id}`,
+          title: `[${sourceTag}] New Ticket #${created.id}`,
           body: `${created.title} (${priority} • ${category})`,
           data: {
             ticketId: created.id,
+            ticketSource: canonicalUser.isDriver ? 'DRIVER' : 'CUSTOMER',
             ...(resolvedOrderId ? { orderId: resolvedOrderId } : {}),
-            route: '/admin/support',
+            route: `/admin/support?source=${canonicalUser.isDriver ? 'DRIVER' : 'CUSTOMER'}`,
           },
         })
         .catch(() => {});

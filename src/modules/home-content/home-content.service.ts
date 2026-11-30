@@ -56,6 +56,7 @@ export class HomeContentService implements OnModuleInit {
       const key = g ? `${HOME_CONTENT_CACHE_PREFIX}:${g}` : HOME_CONTENT_CACHE_PREFIX;
       await this.redis.del(key);
     }
+    await this.redis.del(`${HOME_CONTENT_CACHE_PREFIX}:DRIVER_BANNERS`);
     this.logger.log('Home content layout cache invalidated.');
   }
 
@@ -88,10 +89,11 @@ export class HomeContentService implements OnModuleInit {
       },
     });
 
-    // 3. Fetch active APPROVED banners matching gender
+    // 3. Fetch active APPROVED customer banners matching gender
     const now = new Date();
     const banners = await this.prisma.homeBanner.findMany({
       where: {
+        targetApp: 'CUSTOMER',
         isActive: true,
         status: 'APPROVED',
         OR: [
@@ -177,6 +179,7 @@ export class HomeContentService implements OnModuleInit {
         })),
         banners: banners.map((b) => ({
           id: b.id,
+          targetApp: (b as any).targetApp || 'CUSTOMER',
           placement: b.placement,
           tag: b.tag,
           title1: b.title1,
@@ -238,10 +241,70 @@ export class HomeContentService implements OnModuleInit {
     return payload;
   }
 
+  async getDriverBanners() {
+    const cacheKey = `${HOME_CONTENT_CACHE_PREFIX}:DRIVER_BANNERS`;
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch {
+      // Fall back to DB
+    }
+
+    const now = new Date();
+    const banners = await this.prisma.homeBanner.findMany({
+      where: {
+        targetApp: 'DRIVER',
+        isActive: true,
+        status: 'APPROVED',
+        AND: [
+          { OR: [{ startDate: null }, { startDate: { lte: now } }] },
+          { OR: [{ endDate: null }, { endDate: { gte: now } }] },
+        ],
+      },
+      orderBy: { displayOrder: 'asc' },
+    });
+
+    const result = {
+      success: true,
+      data: banners.map((b) => ({
+        id: b.id,
+        targetApp: b.targetApp,
+        placement: b.placement,
+        tag: b.tag,
+        title1: b.title1,
+        title2: b.title2,
+        discountText: b.discountText,
+        imageUrl: b.imageUrl,
+        mobileImageUrl: b.mobileImageUrl,
+        targetGender: b.targetGender,
+        actionType: b.actionType,
+        actionValue: b.actionValue,
+        displayOrder: b.displayOrder,
+        startDate: b.startDate,
+        endDate: b.endDate,
+      })),
+    };
+
+    try {
+      await this.redis.set(
+        cacheKey,
+        JSON.stringify(result),
+        HOME_CONTENT_CACHE_TTL_SECONDS,
+      );
+    } catch {
+      // Ignore cache write errors
+    }
+
+    return result;
+  }
+
   // =========================================================================
   // ADMIN: BANNERS CRUD
   // =========================================================================
   async listBanners(query?: {
+    targetApp?: string;
     placement?: string;
     targetGender?: string;
     isActive?: boolean | string;
@@ -249,6 +312,10 @@ export class HomeContentService implements OnModuleInit {
     vendorId?: string;
   }) {
     const where: any = {};
+    const normalizedTargetApp = query?.targetApp?.trim().toUpperCase();
+    if (normalizedTargetApp === 'CUSTOMER' || normalizedTargetApp === 'DRIVER') {
+      where.targetApp = normalizedTargetApp;
+    }
     if (query?.placement) where.placement = query.placement;
     if (query?.targetGender) where.targetGender = query.targetGender;
     if (query?.status && query.status !== 'ALL') where.status = query.status;
@@ -285,6 +352,7 @@ export class HomeContentService implements OnModuleInit {
   async createBanner(dto: CreateBannerDto, actorId?: string, actorName?: string) {
     const banner = await this.prisma.homeBanner.create({
       data: {
+        targetApp: ((dto as any).targetApp || 'CUSTOMER') as any,
         placement: dto.placement as any,
         tag: dto.tag,
         title1: dto.title1,
@@ -437,6 +505,7 @@ export class HomeContentService implements OnModuleInit {
     const banner = await this.prisma.homeBanner.update({
       where: { id },
       data: {
+        ...((dto as any).targetApp !== undefined && { targetApp: (dto as any).targetApp as any }),
         ...(dto.placement && { placement: dto.placement as any }),
         ...(dto.tag !== undefined && { tag: dto.tag }),
         ...(dto.title1 !== undefined && { title1: dto.title1 }),

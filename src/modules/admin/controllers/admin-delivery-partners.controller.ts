@@ -13,6 +13,7 @@ import {
 import { AdminDriversService } from '../services/admin-drivers.service';
 import { AdminQueryDto } from '../dto/admin-query.dto';
 import { AdminKycReviewDto } from '../dto/admin-domain.dto';
+import { UpdateCustomerStatusDto } from '../dto/admin-actions.dto';
 import { FirebaseAuthGuard } from '../../../common/guards/auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
@@ -51,6 +52,15 @@ export class AdminDeliveryPartnersController {
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.driversService.toggleAvailability(id, actor?.id, actor?.name);
+  }
+
+  @Patch(':id/status')
+  async updateAccountStatus(
+    @Param('id') id: string,
+    @Body() dto: UpdateCustomerStatusDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.driversService.updateAccountStatus(id, dto, actor?.id, actor?.name);
   }
 
   @Get(':id/delivery-stats')

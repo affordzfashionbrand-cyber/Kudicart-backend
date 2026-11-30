@@ -58,44 +58,49 @@ export class AdminReviewsService {
 
     const page = Math.max(Number(query.page) || 1, 1);
     const limit = Math.min(Math.max(Number(query.limit) || 10, 1), 100);
+    const skip = (page - 1) * limit;
 
-    const rows = await this.prisma.review.findMany({
-      include: {
-        user: true,
-        product: { include: { vendor: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    let reviews = rows.map((r) => this.formatReview(r));
-
+    const where: any = {};
     if (query.search && query.search.trim()) {
-      const q = query.search.toLowerCase().trim();
-      reviews = reviews.filter(
-        (r) =>
-          r.productTitle.toLowerCase().includes(q) ||
-          r.productSku.toLowerCase().includes(q) ||
-          r.customerName.toLowerCase().includes(q) ||
-          r.comment.toLowerCase().includes(q) ||
-          r.vendorName.toLowerCase().includes(q),
-      );
+      const q = query.search.trim();
+      where.OR = [
+        { comment: { contains: q, mode: 'insensitive' } },
+        { user: { name: { contains: q, mode: 'insensitive' } } },
+        { product: { title: { contains: q, mode: 'insensitive' } } },
+        { product: { sku: { contains: q, mode: 'insensitive' } } },
+        { product: { vendor: { storeName: { contains: q, mode: 'insensitive' } } } },
+      ];
     }
 
     if (query.rating && query.rating !== 'ALL') {
-      reviews = reviews.filter((r) => r.rating === Number(query.rating));
+      where.rating = Number(query.rating);
     }
 
     if (query.status && query.status !== 'ALL') {
-      reviews = reviews.filter((r) => r.status === query.status);
+      where.status = query.status;
     }
 
     if (query.vendor && query.vendor !== 'ALL') {
-      reviews = reviews.filter((r) => r.vendorName === query.vendor);
+      where.product = {
+        vendor: { storeName: query.vendor },
+      };
     }
 
-    const total = reviews.length;
-    const startIndex = (page - 1) * limit;
-    const paginated = reviews.slice(startIndex, startIndex + limit);
+    const [total, rows] = await Promise.all([
+      this.prisma.review.count({ where }),
+      this.prisma.review.findMany({
+        where,
+        include: {
+          user: true,
+          product: { include: { vendor: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+    ]);
+
+    const paginated = rows.map((r) => this.formatReview(r));
 
     return {
       data: paginated,

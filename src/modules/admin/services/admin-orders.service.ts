@@ -130,10 +130,17 @@ export class AdminOrdersService {
 
     const page = Number(query.page) || 1;
     const limit = Number(query.limit) || 20;
+    const skip = (page - 1) * limit;
 
     const where: any = {};
     if (query.status && query.status !== 'ALL') {
-      where.status = query.status;
+      if (query.status === 'ACTIVE') {
+        where.status = {
+          notIn: ['DELIVERED', 'CANCELLED', 'FAILED', 'RETURNED'],
+        };
+      } else {
+        where.status = query.status;
+      }
     }
     if (query.fulfillmentType && query.fulfillmentType !== 'ALL') {
       if (query.fulfillmentType === 'TRY_AND_BUY') {
@@ -146,28 +153,31 @@ export class AdminOrdersService {
       where.vendorId = query.vendor;
     }
 
-    const rawOrders = await this.prisma.order.findMany({
-      where,
-      include: ADMIN_ORDER_INCLUDE,
-      orderBy: { createdAt: 'desc' },
-    });
-
-    let mapped = rawOrders.map((o) => this.mapOrderToAdmin(o));
-
     if (query.search && query.search.trim()) {
-      const q = query.search.toLowerCase().trim();
-      mapped = mapped.filter(
-        (o) =>
-          o.orderNumber.toLowerCase().includes(q) ||
-          o.id.toLowerCase().includes(q) ||
-          (o.customerName || '').toLowerCase().includes(q) ||
-          (o.vendorName || '').toLowerCase().includes(q) ||
-          (o.driverName || '').toLowerCase().includes(q),
-      );
+      const q = query.search.trim();
+      where.OR = [
+        { orderNumber: { contains: q, mode: 'insensitive' } },
+        { id: { contains: q, mode: 'insensitive' } },
+        { checkoutGroupId: { contains: q, mode: 'insensitive' } },
+        { customer: { name: { contains: q, mode: 'insensitive' } } },
+        { customer: { phone: { contains: q, mode: 'insensitive' } } },
+        { vendor: { storeName: { contains: q, mode: 'insensitive' } } },
+        { driverProfile: { fullName: { contains: q, mode: 'insensitive' } } },
+      ];
     }
 
-    const total = mapped.length;
-    const paginated = mapped.slice((page - 1) * limit, page * limit);
+    const [total, rawOrders] = await Promise.all([
+      this.prisma.order.count({ where }),
+      this.prisma.order.findMany({
+        where,
+        include: ADMIN_ORDER_INCLUDE,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+    ]);
+
+    const paginated = rawOrders.map((o) => this.mapOrderToAdmin(o));
 
     return {
       data: paginated,

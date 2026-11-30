@@ -43,6 +43,7 @@ export class AdminDriversService {
       phone: d.phone,
       email: d.user?.email || null,
       kycStatus: d.kycStatus,
+      accountStatus: d.user?.status || 'ACTIVE',
       rejectionReason: d.rejectionReason || null,
       isOnline: Boolean(d.isOnline),
       statusText: d.isOnline ? 'Standby' : 'Offline',
@@ -84,42 +85,50 @@ export class AdminDriversService {
     this.ensureDbConnected();
     const page = Number(query.page) || 1;
     const limit = Number(query.limit) || 20;
+    const skip = (page - 1) * limit;
 
     const where: any = {};
     if (query.status && query.status !== 'ALL') {
-      where.kycStatus = query.status;
+      if (query.status === 'SUSPENDED') {
+        where.user = { status: 'SUSPENDED' };
+      } else {
+        where.kycStatus = query.status;
+      }
+    }
+    if ((query as any).accountStatus && (query as any).accountStatus !== 'ALL') {
+      where.user = { status: (query as any).accountStatus };
     }
 
-    const profiles = await this.prisma.driverProfile.findMany({
-      where,
-      include: {
-        user: { select: { id: true, email: true, status: true } },
-        documents: true,
-      },
-      orderBy: [{ isOnline: 'desc' }, { createdAt: 'desc' }],
-    });
-
-    let mapped = profiles.map((d) => this.mapDriver(d));
-
     if (query.search && query.search.trim()) {
-      const q = query.search.toLowerCase().trim();
-      mapped = mapped.filter(
-        (d) =>
-          d.fullName.toLowerCase().includes(q) ||
-          d.phone.toLowerCase().includes(q) ||
-          d.id.toLowerCase().includes(q) ||
-          (d.vehicleRegistration || '').toLowerCase().includes(q),
-      );
+      const q = query.search.trim();
+      where.OR = [
+        { fullName: { contains: q, mode: 'insensitive' } },
+        { phone: { contains: q, mode: 'insensitive' } },
+        { id: { contains: q, mode: 'insensitive' } },
+        { vehicleRegistration: { contains: q, mode: 'insensitive' } },
+        { rcNumber: { contains: q, mode: 'insensitive' } },
+      ];
     }
 
     if (query.vehicleType && query.vehicleType !== 'ALL') {
-      mapped = mapped.filter((d) =>
-        (d.vehicleType || '').toLowerCase().includes(query.vehicleType!.toLowerCase()),
-      );
+      where.vehicleType = { contains: query.vehicleType, mode: 'insensitive' };
     }
 
-    const total = mapped.length;
-    const paginated = mapped.slice((page - 1) * limit, page * limit);
+    const [total, profiles] = await Promise.all([
+      this.prisma.driverProfile.count({ where }),
+      this.prisma.driverProfile.findMany({
+        where,
+        include: {
+          user: { select: { id: true, email: true, status: true } },
+          documents: true,
+        },
+        orderBy: [{ isOnline: 'desc' }, { createdAt: 'desc' }],
+        skip,
+        take: limit,
+      }),
+    ]);
+
+    const paginated = profiles.map((d) => this.mapDriver(d));
 
     return {
       data: paginated,
@@ -341,6 +350,77 @@ export class AdminDriversService {
       success: true,
       message: `Delivery partner ${updated.fullName} is now ${nextOnline ? 'standby' : 'offline'}.`,
       driver: this.mapDriver(updated),
+    };
+  }
+
+  async updateAccountStatus(
+    id: string,
+    dto: { status: string; reason?: string },
+    actorId?: string,
+    actorName?: string,
+  ) {
+    this.ensureDbConnected();
+    const cleanId = id.trim();
+    const profile = await this.prisma.driverProfile.findFirst({
+      where: { OR: [{ id: cleanId }, { userId: cleanId }] },
+      include: { user: true, documents: true },
+    });
+
+    if (!profile || !profile.user) {
+      throw new NotFoundException(`Delivery partner '${id}' not found.`);
+    }
+
+    const nextStatus = dto.status === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE';
+    const previousStatus = profile.user.status;
+
+    const updatedProfile = await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: profile.userId },
+        data: { status: nextStatus as any },
+      });
+
+      const refreshed = await tx.driverProfile.update({
+        where: { id: profile.id },
+        data:
+          nextStatus === 'SUSPENDED'
+            ? { isOnline: false, availableSince: null }
+            : {},
+        include: {
+          user: { select: { id: true, email: true, status: true } },
+          documents: true,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId: actorId || null,
+          userRole: 'ADMIN',
+          action:
+            nextStatus === 'SUSPENDED'
+              ? 'DRIVER_ACCOUNT_SUSPENDED'
+              : 'DRIVER_ACCOUNT_REACTIVATED',
+          entityType: 'DriverProfile',
+          entityId: profile.id,
+          details: JSON.stringify({
+            driverId: profile.id,
+            fullName: profile.fullName,
+            previousStatus,
+            newStatus: nextStatus,
+            reason: dto.reason || 'Admin status update',
+            actorName: actorName || 'Operations Admin',
+          }),
+        },
+      });
+
+      return refreshed;
+    });
+
+    return {
+      success: true,
+      message: `Delivery partner ${updatedProfile.fullName} account ${
+        nextStatus === 'SUSPENDED' ? 'suspended' : 'reactivated'
+      } successfully.`,
+      driver: this.mapDriver(updatedProfile),
     };
   }
 

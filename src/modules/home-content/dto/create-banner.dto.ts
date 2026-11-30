@@ -6,7 +6,7 @@ import {
   IsBoolean,
   IsInt,
   IsDateString,
-  IsUrl,
+  IsIn,
 } from 'class-validator';
 
 export enum BannerPlacementEnum {
@@ -26,6 +26,10 @@ export enum DeepLinkActionTypeEnum {
 }
 
 export class CreateBannerDto {
+  @IsIn(['CUSTOMER', 'DRIVER'])
+  @IsOptional()
+  targetApp?: 'CUSTOMER' | 'DRIVER' = 'CUSTOMER';
+
   @IsEnum(BannerPlacementEnum)
   @IsOptional()
   placement?: BannerPlacementEnum = BannerPlacementEnum.HERO_CAROUSEL;

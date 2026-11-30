@@ -4,16 +4,8 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { WorkspacePreferencesDto } from '../dto/admin-domain.dto';
 import { UpdateAdminProfileDto } from '../dto/admin-actions.dto';
-
-const DEFAULT_PREFERENCES = {
-  defaultPageSize: 10,
-  currencyStandard: 'INR (₹)',
-  timestampFormat: 'IST',
-  highDensityRows: false,
-  audioAlertExceptions: true,
-};
+import { parseDeviceLabel } from './admin-auth.service';
 
 @Injectable()
 export class AdminSettingsService {
@@ -31,6 +23,7 @@ export class AdminSettingsService {
         role: 'ADMIN',
         OR: [{ id: userId }, { email: userId }],
       },
+      include: { adminRole: true },
     });
 
     const credsRow = await this.prisma.workspaceSetting.findUnique({
@@ -57,10 +50,12 @@ export class AdminSettingsService {
                 ...(matchedCred.email ? [{ email: matchedCred.email }] : []),
               ],
             },
+            include: { adminRole: true },
           })
         : null) ||
       (await this.prisma.user.findFirst({
         where: { role: 'ADMIN' },
+        include: { adminRole: true },
         orderBy: { createdAt: 'asc' },
       }));
 
@@ -71,11 +66,17 @@ export class AdminSettingsService {
     return { resolvedDbUser, matchedCred, creds };
   }
 
-  async getProfileAndSession(userId: string) {
+  async getProfileAndSession(
+    userId: string,
+    clientIp?: string,
+    userAgent?: string,
+    currentJti?: string,
+  ) {
     this.ensureDb();
 
     const { resolvedDbUser, matchedCred } = await this.resolveAdminActor(userId);
-    const roleLabel = matchedCred?.role || 'Super Admin';
+    const roleLabel =
+      (resolvedDbUser as any)?.adminRole?.name || matchedCred?.role || 'Super Admin';
     const staffId = matchedCred?.id || resolvedDbUser?.id || userId;
     const name = resolvedDbUser?.name || matchedCred?.name || 'Admin';
     const email = resolvedDbUser?.email || matchedCred?.email || '';
@@ -92,15 +93,69 @@ export class AdminSettingsService {
       verified: true,
     };
 
+    let sessions: any[] = [];
+    if (
+      resolvedDbUser?.id &&
+      typeof (this.prisma as any).adminSession?.findMany === 'function'
+    ) {
+      sessions = await this.prisma.adminSession
+        .findMany({
+          where: { userId: resolvedDbUser.id },
+          orderBy: { loginAt: 'desc' },
+          take: 25,
+        })
+        .catch(() => []);
+    }
+
+    const currentSessionRow =
+      (currentJti ? sessions.find((s) => s.tokenJti === currentJti) : null) ||
+      sessions.find((s) => s.isActive) ||
+      sessions[0] ||
+      null;
+
     const activeSession = {
+      sessionId: currentSessionRow?.id || null,
       channelStatus: 'Active & Encrypted (TLS 1.3)',
-      authProvider: 'Firebase Authentication',
+      authProvider: currentJti ? 'Issued JWT Session' : 'Firebase Authentication',
+      ipAddress: currentSessionRow?.ipAddress || clientIp || '127.0.0.1',
+      deviceLabel:
+        currentSessionRow?.deviceLabel || parseDeviceLabel(userAgent),
+      userAgent: currentSessionRow?.userAgent || userAgent || 'Admin Web Browser',
+      loginAt: currentSessionRow?.loginAt
+        ? new Date(currentSessionRow.loginAt).toISOString()
+        : matchedCred?.lastLogin || new Date().toISOString(),
+      lastSeenAt: currentSessionRow?.lastSeenAt
+        ? new Date(currentSessionRow.lastSeenAt).toISOString()
+        : new Date().toISOString(),
+      isActive: currentSessionRow ? Boolean(currentSessionRow.isActive) : true,
       timestamp: new Date().toISOString(),
     };
+
+    const sessionHistory = sessions.map((s) => {
+      const loginTime = new Date(s.loginAt).getTime();
+      const endTime = s.logoutAt ? new Date(s.logoutAt).getTime() : Date.now();
+      const durationMinutes = Math.max(0, Math.round((endTime - loginTime) / 60000));
+      return {
+        id: s.id,
+        email: s.email,
+        role: s.role,
+        ipAddress: s.ipAddress || '127.0.0.1',
+        deviceLabel: s.deviceLabel || parseDeviceLabel(s.userAgent),
+        userAgent: s.userAgent || '',
+        loginAt: new Date(s.loginAt).toISOString(),
+        lastSeenAt: new Date(s.lastSeenAt).toISOString(),
+        logoutAt: s.logoutAt ? new Date(s.logoutAt).toISOString() : null,
+        logoutReason: s.logoutReason || null,
+        isActive: Boolean(s.isActive),
+        isCurrent: Boolean(currentJti && s.tokenJti === currentJti),
+        durationMinutes,
+      };
+    });
 
     return {
       profile,
       activeSession,
+      sessionHistory,
     };
   }
 
@@ -118,6 +173,7 @@ export class AdminSettingsService {
           ...(dto.displayName ? { name: dto.displayName.trim() } : {}),
           ...(normalizedEmail ? { email: normalizedEmail } : {}),
         },
+        include: { adminRole: true },
       });
     }
 
@@ -145,53 +201,8 @@ export class AdminSettingsService {
         displayName: updatedUser?.name || dto.displayName || matchedCred?.name,
         email: updatedUser?.email || normalizedEmail || matchedCred?.email,
         staffId: matchedCred?.id || updatedUser?.id || userId,
-        role: matchedCred?.role || 'Super Admin',
+        role: (updatedUser as any)?.adminRole?.name || matchedCred?.role || 'Super Admin',
       },
     };
   }
-
-  async getPreferences() {
-    this.ensureDb();
-
-    const row = await this.prisma.workspaceSetting.findUnique({
-      where: { key: 'workspacePreferences' },
-    });
-    const prefs = {
-      ...DEFAULT_PREFERENCES,
-      ...(row?.value && typeof row.value === 'object' ? (row.value as Record<string, any>) : {}),
-    };
-
-    return {
-      ...prefs,
-      data: prefs,
-    };
-  }
-
-  async savePreferences(dto: WorkspacePreferencesDto) {
-    this.ensureDb();
-
-    const existing = await this.prisma.workspaceSetting.findUnique({
-      where: { key: 'workspacePreferences' },
-    });
-    const merged = {
-      ...DEFAULT_PREFERENCES,
-      ...(existing?.value && typeof existing.value === 'object'
-        ? (existing.value as Record<string, any>)
-        : {}),
-      ...dto,
-    };
-
-    await this.prisma.workspaceSetting.upsert({
-      where: { key: 'workspacePreferences' },
-      update: { value: merged },
-      create: { key: 'workspacePreferences', value: merged },
-    });
-
-    return {
-      success: true,
-      message: 'Workspace preferences updated successfully.',
-      preferences: merged,
-    };
-  }
 }
-

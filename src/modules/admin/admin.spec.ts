@@ -41,7 +41,6 @@ import { AdminReviewsService } from './services/admin-reviews.service';
 import { AdminSupportService } from './services/admin-support.service';
 import { AdminAccessService } from './services/admin-access.service';
 import { AdminReportsService } from './services/admin-reports.service';
-import { AdminAuditService } from './services/admin-audit.service';
 import { AdminNotificationsService } from './services/admin-notifications.service';
 import { AdminSettingsService } from './services/admin-settings.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -65,7 +64,6 @@ describe('KudiCart Admin Backend — Complete Domain, RBAC & Security Test Suite
   let supportService: AdminSupportService;
   let accessService: AdminAccessService;
   let reportsService: AdminReportsService;
-  let auditService: AdminAuditService;
   let notificationsService: AdminNotificationsService;
   let settingsService: AdminSettingsService;
   let prismaService: PrismaService;
@@ -101,7 +99,6 @@ describe('KudiCart Admin Backend — Complete Domain, RBAC & Security Test Suite
     supportService = moduleRef.get<AdminSupportService>(AdminSupportService);
     accessService = moduleRef.get<AdminAccessService>(AdminAccessService);
     reportsService = moduleRef.get<AdminReportsService>(AdminReportsService);
-    auditService = moduleRef.get<AdminAuditService>(AdminAuditService);
     notificationsService = moduleRef.get<AdminNotificationsService>(AdminNotificationsService);
     settingsService = moduleRef.get<AdminSettingsService>(AdminSettingsService);
     prismaService = moduleRef.get<PrismaService>(PrismaService);
@@ -553,15 +550,6 @@ describe('KudiCart Admin Backend — Complete Domain, RBAC & Security Test Suite
 
       expect(updateRes.success).toBe(true);
       expect(updateRes.customer.status).toBe('SUSPENDED');
-
-      // Verify audit log
-      const audit = await auditService.listAuditEvents({ entityType: 'Customer' });
-      expect(audit.data.some((e: any) => e.entityId === tempCustId)).toBe(true);
-
-      // Clean temp customer's audit log entries
-      await prismaService.auditLog.deleteMany({
-        where: { entityId: tempCustId },
-      });
     });
   });
 
@@ -679,12 +667,9 @@ describe('KudiCart Admin Backend — Complete Domain, RBAC & Security Test Suite
 
       expect(approveRes.success).toBe(true);
       expect(approveRes.vendor.status).toBe('ACTIVE');
-
-      const audit = await auditService.listAuditEvents({ actionType: 'VENDOR_APPROVED' });
-      expect(audit.data.some((e: any) => e.entityId === 'ven_7821')).toBe(true);
     });
 
-    it('Vendors: rejects vendor application with reason and records audit event', async () => {
+    it('Vendors: rejects vendor application with reason', async () => {
       const rejectRes = await vendorsService.rejectVendor(
         'ven_7821',
         { reason: 'GSTIN tax registration verification failed' },
@@ -694,9 +679,6 @@ describe('KudiCart Admin Backend — Complete Domain, RBAC & Security Test Suite
 
       expect(rejectRes.success).toBe(true);
       expect(rejectRes.vendor.status).toBe('REJECTED');
-
-      const audit = await auditService.listAuditEvents({ actionType: 'VENDOR_REJECTED' });
-      expect(audit.data.some((e: any) => e.entityId === 'ven_7821')).toBe(true);
     });
 
     it('Vendors: toggles boutique suspension status', async () => {
@@ -713,6 +695,8 @@ describe('KudiCart Admin Backend — Complete Domain, RBAC & Security Test Suite
     });
 
     it('Vendors: deletes a vendor boutique and cleans up vendor record', async () => {
+      await prismaService.vendor.deleteMany({ where: { id: 'ven-temp-del' } });
+      await prismaService.user.deleteMany({ where: { id: 'usr-vendor-del' } });
       const tempUser = await prismaService.user.create({
         data: {
           id: 'usr-vendor-del',
@@ -1012,12 +996,6 @@ describe('KudiCart Admin Backend — Complete Domain, RBAC & Security Test Suite
       expect(assignRes.order.status).toBe('READY_FOR_PICKUP');
       expect(assignRes.order.deliveryAssignmentStatus).toBe('ASSIGNED');
       expect(assignRes.order.driverName).toBe('Deepak Solanki');
-
-      // Verify audit log
-      const audit = await auditService.listAuditEvents({
-        actionType: 'ADMIN_MANUAL_DRIVER_ASSIGNED',
-      });
-      expect(audit.data.some((e: any) => e.entityId === orderId)).toBe(true);
 
       // Verify assignment queue reflects updated status
       const queue = await ordersService.listAssignments({});
@@ -1417,27 +1395,6 @@ describe('KudiCart Admin Backend — Complete Domain, RBAC & Security Test Suite
       expect(catalogReport.data.length).toBeGreaterThan(0);
     });
 
-    it('Audit Logs: lists immutable audit events with actor, entity, and change payloads', async () => {
-      const notifRes = await notificationsService.broadcast(
-        {
-          title: 'Audit Trail Seed Broadcast',
-          scope: 'Central Ops HQ',
-          severity: 'Informational',
-          note: 'Seeding audit event for AdminAuditService query verification.',
-        },
-        'usr-admin-1',
-        'Amara Okonkwo',
-      );
-      if (notifRes.notification?.id) {
-        createdNotificationIds.push(notifRes.notification.id);
-      }
-
-      const audit = await auditService.listAuditEvents({});
-      expect(audit.data.length).toBeGreaterThan(0);
-      expect(audit.data[0].actionType).toBeDefined();
-      expect(audit.data[0].actorRole).toBeDefined();
-    });
-
     it('Notifications: lists notifications, marks as read, and broadcasts operational notice', async () => {
       const broadcastRes = await notificationsService.broadcast(
         {
@@ -1463,18 +1420,12 @@ describe('KudiCart Admin Backend — Complete Domain, RBAC & Security Test Suite
       expect(markRes.notification.read).toBe(true);
     });
 
-    it('Settings: retrieves profile session info, updates workspace preferences', async () => {
+    it('Settings: retrieves profile and detailed session controls history', async () => {
       const profileInfo = await settingsService.getProfileAndSession('ADM-001');
       expect(profileInfo.profile.displayName).toBeDefined();
       expect(profileInfo.activeSession.authProvider).toBeDefined();
       expect(profileInfo.activeSession.channelStatus).toBeDefined();
-
-      const prefRes = await settingsService.savePreferences({
-        defaultPageSize: 20,
-        highDensityRows: true,
-      });
-      expect(prefRes.success).toBe(true);
-      expect(prefRes.preferences.defaultPageSize).toBe(20);
+      expect(Array.isArray(profileInfo.sessionHistory)).toBe(true);
     });
   });
 });

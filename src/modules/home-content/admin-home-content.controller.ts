@@ -50,8 +50,10 @@ export class AdminHomeContentController {
     @Query('isActive') isActive?: string,
     @Query('status') status?: string,
     @Query('vendorId') vendorId?: string,
+    @Query('targetApp') targetApp?: string,
   ) {
     return this.homeContentService.listBanners({
+      targetApp,
       placement,
       targetGender,
       isActive,

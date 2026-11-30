@@ -57,6 +57,30 @@ export class FirebaseAuthGuard implements CanActivate {
         throw new UnauthorizedException('Token payload missing subject identifier');
       }
 
+      if (
+        payload.jti &&
+        this.prisma?.isConnectedToDb &&
+        typeof (this.prisma as any).adminSession?.findUnique === 'function'
+      ) {
+        const sessionRow = await this.prisma.adminSession
+          .findUnique({
+            where: { tokenJti: String(payload.jti) },
+            select: { id: true, isActive: true },
+          })
+          .catch(() => null);
+        if (sessionRow && !sessionRow.isActive) {
+          throw new UnauthorizedException('Admin session has been signed out or revoked.');
+        }
+        if (sessionRow?.isActive) {
+          void this.prisma.adminSession
+            .update({
+              where: { id: sessionRow.id },
+              data: { lastSeenAt: new Date() },
+            })
+            .catch(() => undefined);
+        }
+      }
+
       return this.resolveAndSetUser(request, userId, payload.email, payload.role, {
         name: payload.name || payload.displayName,
         phone: payload.phone,

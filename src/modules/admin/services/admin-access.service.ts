@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   Optional,
@@ -9,15 +10,42 @@ import { randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AdminQueryDto } from '../dto/admin-query.dto';
 import {
+  CreateAdminRoleDto,
   CreateAdminUserDto,
+  UpdateAdminRoleDto,
   UpdateAdminUserRoleDto,
   UpdateRolePermissionsDto,
 } from '../dto/admin-domain.dto';
 import { hashPassword } from '../../../common/utils/crypto.util';
 import { FirebaseAdminService } from '../../auth/firebase-admin.service';
+import {
+  ALL_RBAC_MODULES,
+  DEFAULT_RBAC_ROLES,
+  RBAC_MODULE_GROUPS,
+} from '../constants/rbac.constants';
+
+function toSlug(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function getInitials(name: string): string {
+  return (name || 'US')
+    .split(' ')
+    .filter(Boolean)
+    .map((w) => w[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+}
 
 @Injectable()
 export class AdminAccessService {
+  private rolesSeeded = false;
+
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly firebaseAdmin?: FirebaseAdminService,
@@ -44,153 +72,284 @@ export class AdminAccessService {
     });
   }
 
-  private async getRolePermissionsSetting(): Promise<{ roles: any[]; permissions: Record<string, any> }> {
-    const row = await this.prisma.workspaceSetting.findUnique({
-      where: { key: 'rolePermissions' },
+  async ensureDefaultRolesSeeded() {
+    if (this.rolesSeeded) return;
+    const existingRoles = await this.prisma.adminRole.findMany({
+      select: { id: true, slug: true, name: true },
     });
-    const val = (row?.value && typeof row.value === 'object' ? row.value : {}) as Record<string, any>;
-    const roles = Array.isArray(val.roles) ? [...val.roles] : [];
-    const permissions =
-      val.permissions && typeof val.permissions === 'object'
-        ? { ...val.permissions }
-        : !Array.isArray(val.roles)
-          ? { ...val }
-          : {};
-    return { roles, permissions };
-  }
 
-  private async saveRolePermissionsSetting(data: { roles: any[]; permissions: Record<string, any> }) {
-    await this.prisma.workspaceSetting.upsert({
-      where: { key: 'rolePermissions' },
-      update: { value: data },
-      create: { key: 'rolePermissions', value: data },
-    });
-  }
+    const bySlug = new Map(existingRoles.map((r) => [r.slug, r]));
+    const missingTemplates = DEFAULT_RBAC_ROLES.filter((t) => !bySlug.has(t.slug));
 
-  async listUsers(query: AdminQueryDto) {
-    this.ensureDb();
-
-    const [creds, dbAdmins] = await Promise.all([
-      this.getAdminCredentials(),
-      this.prisma.user.findMany({
-        where: { role: 'ADMIN' },
-        orderBy: { createdAt: 'asc' },
-      }),
-    ]);
-
-    const byEmail = new Map<string, any>();
-    for (const c of creds) {
-      if (c?.email) byEmail.set(String(c.email).toLowerCase(), { ...c });
+    if (missingTemplates.length === 0 && existingRoles.length > 0) {
+      this.rolesSeeded = true;
+      return;
     }
-    for (const u of dbAdmins) {
-      const key = u.email ? u.email.toLowerCase() : u.id;
-      if (!byEmail.has(key)) {
-        byEmail.set(key, {
-          id: u.id,
-          userId: u.id,
-          name: u.name,
-          email: u.email,
-          role: 'Central Admin',
-          status: u.status,
-          lastActive: u.updatedAt.toISOString(),
-          department: 'Marketplace Operations',
-          avatarInitials: (u.name || 'AD')
-            .split(' ')
-            .filter(Boolean)
-            .map((w) => w[0])
-            .join('')
-            .slice(0, 2)
-            .toUpperCase(),
-          assignedTerminal: 'Central Ops HQ',
-          createdAt: u.createdAt.toISOString(),
+
+    const permRows: Array<{ roleId: string; moduleKey: string; actions: any }> = [];
+    for (const template of missingTemplates) {
+      const role = await this.prisma.adminRole.upsert({
+        where: { slug: template.slug },
+        update: {},
+        create: {
+          name: template.name,
+          slug: template.slug,
+          description: template.description,
+          isSystemProtected: template.isSystemProtected,
+        },
+      });
+      for (const [moduleKey, actions] of Object.entries(template.permissions || {})) {
+        permRows.push({
+          roleId: role.id,
+          moduleKey,
+          actions,
         });
       }
     }
 
-    let users = Array.from(byEmail.values());
+    if (permRows.length > 0) {
+      await this.prisma.adminRolePermission.createMany({
+        data: permRows,
+        skipDuplicates: true,
+      });
+    }
+    this.rolesSeeded = true;
+  }
+
+  async resolveRoleRecord(roleIdOrName?: string) {
+    await this.ensureDefaultRolesSeeded();
+    const target = (roleIdOrName || '').trim();
+    if (!target) return null;
+
+    const aliasNormalized =
+      target.toLowerCase() === 'operations manager' ||
+      target.toLowerCase() === 'operations-manager'
+        ? 'Marketplace Operations'
+        : target;
+    const slugGuess = toSlug(aliasNormalized);
+    return this.prisma.adminRole.findFirst({
+      where: {
+        OR: [
+          { id: target },
+          { slug: target },
+          { slug: slugGuess },
+          { name: { equals: target, mode: 'insensitive' } },
+          { name: { equals: aliasNormalized, mode: 'insensitive' } },
+        ],
+      },
+      include: { permissions: true },
+    });
+  }
+
+  private validateStrongPassword(password: string) {
+    const trimmed = password.trim();
+    if (trimmed.length < 8) {
+      throw new BadRequestException('Password must be at least 8 characters long.');
+    }
+    const hasLetter = /[A-Za-z]/.test(trimmed);
+    const hasDigitOrSymbol = /[\d!@#$%^&*()_+\-=\[\]{};':"\\|,.<>/?]/.test(trimmed);
+    if (!hasLetter || !hasDigitOrSymbol) {
+      throw new BadRequestException(
+        'Password must include letters and at least one number or special character.',
+      );
+    }
+  }
+
+  async listUsers(query: AdminQueryDto) {
+    this.ensureDb();
+    await this.ensureDefaultRolesSeeded();
+
+    const [creds, dbUsers, roles] = await Promise.all([
+      this.getAdminCredentials(),
+      this.prisma.user.findMany({
+        where: {
+          role: { in: ['ADMIN', 'VENDOR'] },
+          status: { not: 'DELETED' },
+        },
+        include: {
+          adminRole: true,
+          vendor: true,
+        },
+        orderBy: { createdAt: 'asc' },
+      }),
+      this.prisma.adminRole.findMany(),
+    ]);
+
+    const credByUserId = new Map<string, any>();
+    const credByEmail = new Map<string, any>();
+    for (const c of creds) {
+      if (c?.userId) credByUserId.set(c.userId, c);
+      if (c?.email) credByEmail.set(String(c.email).toLowerCase(), c);
+    }
+
+    const rolesByName = new Map(roles.map((r) => [r.name.toLowerCase(), r]));
+    const defaultVendorRole =
+      roles.find((r) => r.slug === 'vendor-boutique-manager') || roles[0];
+    const defaultAdminRole =
+      roles.find((r) => r.slug === 'central-admin') ||
+      roles.find((r) => r.slug === 'super-admin') ||
+      roles[0];
+
+    const seenKeys = new Set<string>();
+    const combinedUsers: any[] = [];
+
+    for (const u of dbUsers) {
+      const emailKey = (u.email || '').toLowerCase();
+      const matchedCred = credByUserId.get(u.id) || (emailKey ? credByEmail.get(emailKey) : undefined);
+      if (emailKey) seenKeys.add(emailKey);
+
+      const isVendor = u.role === 'VENDOR' || Boolean(u.vendor);
+      const credRoleRecord = matchedCred?.role
+        ? rolesByName.get(String(matchedCred.role).toLowerCase())
+        : undefined;
+      const effectiveRole =
+        u.adminRole || credRoleRecord || (isVendor ? defaultVendorRole : defaultAdminRole);
+
+      combinedUsers.push({
+        id: u.id,
+        userId: u.id,
+        adminId: matchedCred?.id || u.id,
+        accountType: isVendor ? 'VENDOR' : 'EMPLOYEE',
+        name: u.name,
+        email: u.email || '',
+        phone: u.phone || u.vendor?.phone || null,
+        role: effectiveRole?.name || matchedCred?.role || (isVendor ? 'Vendor Boutique Manager' : 'Central Admin'),
+        roleId: effectiveRole?.id || null,
+        status: u.status,
+        storeName: u.vendor?.storeName || null,
+        vendorId: u.vendor?.id || null,
+        department:
+          matchedCred?.department ||
+          (isVendor ? `Boutique • ${u.vendor?.operatingHub || 'Marketplace'}` : 'Marketplace Operations'),
+        avatarInitials: matchedCred?.avatarInitials || getInitials(u.name),
+        assignedTerminal:
+          matchedCred?.assignedTerminal || (isVendor ? 'Vendor Partner Portal' : 'Central Ops HQ'),
+        lastActive: matchedCred?.lastLogin || u.updatedAt.toISOString(),
+        createdAt: u.createdAt.toISOString(),
+      });
+    }
+
+    // Legacy adminCredentials records that do not yet have a corresponding DB User row
+    for (const c of creds) {
+      const emailKey = String(c?.email || '').toLowerCase();
+      if (emailKey && seenKeys.has(emailKey)) continue;
+      const { passwordHash, ...safeCred } = c;
+      const roleMatch = c?.role ? rolesByName.get(String(c.role).toLowerCase()) : undefined;
+      combinedUsers.push({
+        ...safeCred,
+        accountType: 'EMPLOYEE',
+        roleId: roleMatch?.id || null,
+        storeName: null,
+        vendorId: null,
+      });
+    }
+
+    let filtered = combinedUsers;
+
+    if (query.accountType && query.accountType !== 'ALL') {
+      const targetType = query.accountType.toUpperCase();
+      filtered = filtered.filter((u) => u.accountType === targetType);
+    }
 
     if (query.search && query.search.trim()) {
       const q = query.search.toLowerCase().trim();
-      users = users.filter(
+      filtered = filtered.filter(
         (u) =>
           (u.name || '').toLowerCase().includes(q) ||
           (u.email || '').toLowerCase().includes(q) ||
-          (u.role || '').toLowerCase().includes(q),
+          (u.role || '').toLowerCase().includes(q) ||
+          (u.storeName || '').toLowerCase().includes(q),
       );
     }
 
     if (query.role && query.role !== 'ALL') {
-      users = users.filter((u) => u.role === query.role);
+      const rNorm = query.role.toLowerCase();
+      filtered = filtered.filter(
+        (u) =>
+          (u.role || '').toLowerCase() === rNorm ||
+          (u.roleId || '').toLowerCase() === rNorm,
+      );
     }
 
     if (query.status && query.status !== 'ALL') {
-      users = users.filter((u) => u.status === query.status);
+      filtered = filtered.filter((u) => u.status === query.status);
     }
 
-    const safeUsers = users.map(({ passwordHash, ...u }) => u);
-
     return {
-      data: safeUsers,
-      total: safeUsers.length,
+      data: filtered,
+      total: filtered.length,
     };
   }
 
   async inviteUser(
     dto: CreateAdminUserDto,
-    actorId?: string,
-    actorName?: string,
+    _actorId?: string,
+    _actorName?: string,
+    actorRoleName?: string,
   ) {
     this.ensureDb();
+    await this.ensureDefaultRolesSeeded();
 
     const cleanEmail = dto.email.trim().toLowerCase();
-    const [creds, existingDbUser, roleSettings] = await Promise.all([
+    const [creds, existingDbUser, targetRole] = await Promise.all([
       this.getAdminCredentials(),
       this.prisma.user.findUnique({ where: { email: cleanEmail } }),
-      this.getRolePermissionsSetting(),
+      this.resolveRoleRecord(dto.roleId || dto.role),
     ]);
+
+    if (!targetRole) {
+      throw new BadRequestException(
+        `Role '${dto.roleId || dto.role || ''}' does not exist.`,
+      );
+    }
+
+    if (
+      targetRole.slug === 'super-admin' &&
+      actorRoleName &&
+      actorRoleName !== 'Super Admin' &&
+      actorRoleName !== 'Central Admin'
+    ) {
+      throw new ForbiddenException('Only Super Admin or Central Admin can assign the Super Admin role.');
+    }
 
     const existingCred = creds.find(
       (u) => (u.email || '').toLowerCase() === cleanEmail,
     );
     if (existingCred || existingDbUser) {
       throw new BadRequestException(
-        `An admin account with email '${cleanEmail}' already exists.`,
+        `An account with email '${cleanEmail}' already exists.`,
       );
     }
 
-    const tempPassword =
-      process.env.ADMIN_DEFAULT_PASSWORD || `Afz!${randomBytes(6).toString('base64url')}9#`;
-    const defaultHash = hashPassword(tempPassword);
-    const initials = dto.name
-      .split(' ')
-      .filter(Boolean)
-      .map((w: string) => w[0])
-      .join('')
-      .slice(0, 2)
-      .toUpperCase();
+    let rawPassword: string;
+    if (dto.password && dto.password.trim()) {
+      this.validateStrongPassword(dto.password);
+      rawPassword = dto.password.trim();
+    } else {
+      rawPassword = `Afz!${randomBytes(6).toString('base64url')}9#`;
+    }
+    const defaultHash = hashPassword(rawPassword);
 
     const adminId = `ADM-${(creds.length + 1).toString().padStart(3, '0')}`;
     let firebaseUid = `fb-admin-${adminId.toLowerCase()}-${randomUUID().slice(0, 6)}`;
-    let firebaseProvisioned = false;
 
     if (this.firebaseAdmin?.isInitialized?.()) {
       const fbUser = await this.firebaseAdmin.createAuthUser({
         email: cleanEmail,
-        password: tempPassword,
+        password: rawPassword,
         displayName: dto.name.trim(),
       });
       await this.firebaseAdmin.setUserClaims(fbUser.uid, {
         role: 'ADMIN',
-        adminRole: dto.role,
+        adminRole: targetRole.name,
       });
       firebaseUid = fbUser.uid;
-      firebaseProvisioned = true;
     } else if (
       (process.env.APP_ENV || '').toLowerCase() === 'production' ||
       (process.env.NODE_ENV || '').toLowerCase() === 'production'
     ) {
       throw new ServiceUnavailableException(
-        'Firebase Admin SDK must be initialized before inviting administrators in production.',
+        'Firebase Admin SDK must be initialized before creating administrators in production.',
       );
     }
 
@@ -200,61 +359,41 @@ export class AdminAccessService {
         name: dto.name.trim(),
         email: cleanEmail,
         role: 'ADMIN',
+        adminRoleId: targetRole.id,
         status: (dto.status as any) || 'ACTIVE',
       },
     });
 
-    const newUser = {
+    const newCredRecord = {
       id: adminId,
       userId: createdUser.id,
       name: createdUser.name,
       email: cleanEmail,
       passwordHash: defaultHash,
-      role: dto.role,
-      status: dto.status || 'ACTIVE',
-      lastActive: 'Just invited',
-      department: dto.department || 'Marketplace Operations',
-      avatarInitials: initials || 'AD',
-      assignedTerminal: dto.assignedTerminal || 'Central Ops HQ',
+      role: targetRole.name,
+      roleId: targetRole.id,
+      status: createdUser.status,
+      lastActive: 'Just created',
+      department: dto.department?.trim() || 'Marketplace Operations',
+      avatarInitials: getInitials(createdUser.name),
+      assignedTerminal: dto.assignedTerminal?.trim() || 'Central Ops HQ',
       createdAt: createdUser.createdAt.toISOString(),
     };
 
-    creds.push(newUser);
+    creds.push(newCredRecord);
     await this.saveAdminCredentials(creds);
 
-    const nextRoles = roleSettings.roles.map((r) =>
-      r.name === dto.role
-        ? { ...r, assignedUsersCount: (r.assignedUsersCount || 0) + 1 }
-        : r,
-    );
-    await this.saveRolePermissionsSetting({
-      roles: nextRoles,
-      permissions: roleSettings.permissions,
-    });
-
-    await this.prisma.auditLog.create({
-      data: {
-        userId: actorId || 'ADMIN',
-        userEmail: actorName || null,
-        userRole: 'ADMIN',
-        action: 'ADMIN_INVITED',
-        entityType: 'User',
-        entityId: newUser.id,
-        details: JSON.stringify({
-          id: newUser.id,
-          userId: newUser.userId,
-          email: newUser.email,
-          role: newUser.role,
-          department: newUser.department,
-        }),
-      },
-    });
-
-    const { passwordHash, ...safeUser } = newUser;
+    const { passwordHash: _omitted, ...safeCred } = newCredRecord;
     return {
       success: true,
-      message: `Administrative user ${newUser.name} invited successfully.`,
-      user: safeUser,
+      message: `User ${createdUser.name} created with role ${targetRole.name}.`,
+      user: {
+        ...safeCred,
+        id: createdUser.id,
+        userId: createdUser.id,
+        accountType: 'EMPLOYEE',
+      },
+      ...(!dto.password?.trim() ? { temporaryPassword: rawPassword } : {}),
     };
   }
 
@@ -262,132 +401,380 @@ export class AdminAccessService {
     id: string,
     dto: UpdateAdminUserRoleDto,
     actorId?: string,
-    actorName?: string,
+    _actorName?: string,
+    actorRoleName?: string,
   ) {
     this.ensureDb();
+    await this.ensureDefaultRolesSeeded();
 
     const creds = await this.getAdminCredentials();
     const index = creds.findIndex((u) => u.id === id || u.userId === id);
 
-    let dbUser = await this.prisma.user.findFirst({
+    const dbUser = await this.prisma.user.findFirst({
       where: {
-        role: 'ADMIN',
+        role: { in: ['ADMIN', 'VENDOR'] },
         OR: [
           { id },
+          { vendor: { id } },
           ...(index >= 0 && creds[index].userId ? [{ id: creds[index].userId }] : []),
           ...(index >= 0 && creds[index].email ? [{ email: creds[index].email }] : []),
         ],
       },
+      include: { adminRole: true, vendor: true },
     });
 
     if (index === -1 && !dbUser) {
-      throw new NotFoundException(`Administrative user account '${id}' was not found.`);
+      throw new NotFoundException(`User account '${id}' was not found.`);
     }
 
-    const existing = index >= 0 ? { ...creds[index] } : null;
-    const previousRole = existing?.role || 'Central Admin';
-    const previousStatus = existing?.status || dbUser?.status || 'ACTIVE';
-
-    if (dbUser && dto.status) {
-      dbUser = await this.prisma.user.update({
-        where: { id: dbUser.id },
-        data: { status: dto.status as any },
-      });
+    let nextRoleRecord: any = null;
+    if (dto.roleId || dto.role) {
+      nextRoleRecord = await this.resolveRoleRecord(dto.roleId || dto.role);
+      if (!nextRoleRecord) {
+        throw new BadRequestException(`Role '${dto.roleId || dto.role}' was not found.`);
+      }
+      if (
+        nextRoleRecord.slug === 'super-admin' &&
+        actorRoleName &&
+        actorRoleName !== 'Super Admin' &&
+        actorRoleName !== 'Central Admin'
+      ) {
+        throw new ForbiddenException('Only Super Admin or Central Admin can assign Super Admin.');
+      }
     }
 
-    const updatedRecord = existing
-      ? {
-          ...existing,
-          ...(dto.role ? { role: dto.role } : {}),
-          ...(dto.status ? { status: dto.status } : {}),
+    const currentlySuperAdmin =
+      dbUser?.adminRole?.slug === 'super-admin' ||
+      (index >= 0 && creds[index].role === 'Super Admin');
+
+    if (currentlySuperAdmin) {
+      const droppingSuperAdmin =
+        nextRoleRecord && nextRoleRecord.slug !== 'super-admin';
+      const deactivatingSelf = dto.status && dto.status !== 'ACTIVE';
+      if (droppingSuperAdmin || deactivatingSelf) {
+        const superRole = await this.prisma.adminRole.findUnique({
+          where: { slug: 'super-admin' },
+        });
+        const otherActiveSuperAdmins = superRole
+          ? await this.prisma.user.count({
+              where: {
+                adminRoleId: superRole.id,
+                status: 'ACTIVE',
+                id: { not: dbUser?.id || '' },
+              },
+            })
+          : 0;
+        if (otherActiveSuperAdmins === 0) {
+          throw new BadRequestException(
+            'Cannot demote or suspend the last active Super Admin account.',
+          );
         }
-      : {
-          id: dbUser!.id,
-          userId: dbUser!.id,
-          name: dbUser!.name,
-          email: dbUser!.email,
-          role: dto.role || 'Central Admin',
-          status: dto.status || dbUser!.status,
-        };
+        if (dbUser && actorId && dbUser.id === actorId && droppingSuperAdmin) {
+          throw new BadRequestException(
+            'You cannot remove your own Super Admin privileges.',
+          );
+        }
+      }
+    }
+
+    let updatedUser = dbUser;
+    if (dbUser) {
+      updatedUser = await this.prisma.user.update({
+        where: { id: dbUser.id },
+        data: {
+          ...(nextRoleRecord ? { adminRoleId: nextRoleRecord.id } : {}),
+          ...(dto.status ? { status: dto.status as any } : {}),
+        },
+        include: { adminRole: true, vendor: true },
+      });
+
+      if (dbUser.vendor && dto.status) {
+        await this.prisma.vendor.update({
+          where: { id: dbUser.vendor.id },
+          data: {
+            status: dto.status === 'ACTIVE' ? 'ACTIVE' : 'SUSPENDED',
+            isOnline: dto.status === 'ACTIVE' ? dbUser.vendor.isOnline : false,
+          },
+        });
+      }
+
+      if (
+        dbUser.firebaseUid &&
+        !dbUser.firebaseUid.startsWith('fb-admin-') &&
+        this.firebaseAdmin?.isInitialized?.() &&
+        nextRoleRecord
+      ) {
+        await this.firebaseAdmin
+          .setUserClaims(dbUser.firebaseUid, {
+            role: dbUser.role,
+            adminRole: nextRoleRecord.name,
+          })
+          .catch(() => {});
+      }
+    }
 
     if (index >= 0) {
-      creds[index] = updatedRecord;
+      creds[index] = {
+        ...creds[index],
+        ...(nextRoleRecord ? { role: nextRoleRecord.name, roleId: nextRoleRecord.id } : {}),
+        ...(dto.status ? { status: dto.status } : {}),
+      };
       await this.saveAdminCredentials(creds);
     }
 
-    await this.prisma.auditLog.create({
-      data: {
-        userId: actorId || 'ADMIN',
-        userEmail: actorName || null,
-        userRole: 'ADMIN',
-        action: 'ROLE_ASSIGNMENT_CHANGED',
-        entityType: 'User',
-        entityId: updatedRecord.id,
-        details: JSON.stringify({
-          userId: updatedRecord.id,
-          previousRole,
-          newRole: updatedRecord.role,
-          previousStatus,
-          newStatus: updatedRecord.status,
-        }),
-      },
-    });
+    const effectiveRoleName =
+      updatedUser?.adminRole?.name ||
+      nextRoleRecord?.name ||
+      (index >= 0 ? creds[index].role : 'Central Admin');
 
-    const { passwordHash, ...safeUser } = updatedRecord;
     return {
       success: true,
-      message: `Access configuration for ${updatedRecord.name} updated successfully.`,
-      user: safeUser,
+      message: `Access configuration for ${updatedUser?.name || creds[index]?.name} updated successfully.`,
+      user: {
+        id: updatedUser?.id || creds[index]?.id,
+        name: updatedUser?.name || creds[index]?.name,
+        email: updatedUser?.email || creds[index]?.email,
+        role: effectiveRoleName,
+        roleId: updatedUser?.adminRoleId || nextRoleRecord?.id || null,
+        status: updatedUser?.status || creds[index]?.status || 'ACTIVE',
+      },
     };
   }
 
   async listRoles() {
     this.ensureDb();
-    const { roles } = await this.getRolePermissionsSetting();
+    await this.ensureDefaultRolesSeeded();
+
+    const [roles, creds] = await Promise.all([
+      this.prisma.adminRole.findMany({
+        include: {
+          permissions: true,
+          _count: { select: { users: true } },
+        },
+        orderBy: [{ isSystemProtected: 'desc' }, { createdAt: 'asc' }],
+      }),
+      this.getAdminCredentials(),
+    ]);
+
+    const totalModulesCount = ALL_RBAC_MODULES.length;
+    const mapped = roles.map((r) => {
+      const enabledModulesCount = r.permissions.filter(
+        (p) => Array.isArray(p.actions) && p.actions.length > 0,
+      ).length;
+      const legacyCount = creds.filter(
+        (c) =>
+          !c.userId &&
+          String(c.role || '').toLowerCase() === r.name.toLowerCase(),
+      ).length;
+      return {
+        id: r.id,
+        slug: r.slug,
+        name: r.name,
+        description: r.description,
+        isSystemProtected: r.isSystemProtected,
+        assignedUsersCount: (r._count?.users || 0) + legacyCount,
+        enabledModulesCount,
+        totalModulesCount,
+      };
+    });
+
     return {
-      data: roles,
+      data: mapped,
+      total: mapped.length,
+      modules: RBAC_MODULE_GROUPS,
     };
   }
 
-  async getRolePermissions() {
+  async createRole(dto: CreateAdminRoleDto) {
     this.ensureDb();
-    const { permissions } = await this.getRolePermissionsSetting();
-    return {
-      data: permissions,
-    };
-  }
+    await this.ensureDefaultRolesSeeded();
 
-  async updateRolePermissions(
-    dto: UpdateRolePermissionsDto,
-    actorId?: string,
-    actorName?: string,
-  ) {
-    this.ensureDb();
+    const cleanName = dto.name.trim();
+    const slug = toSlug(cleanName);
+    if (!slug) {
+      throw new BadRequestException('Role name must contain alphanumeric characters.');
+    }
 
-    const setting = await this.getRolePermissionsSetting();
-    setting.permissions[dto.roleId] = dto.permissions;
-    await this.saveRolePermissionsSetting(setting);
+    const existing = await this.prisma.adminRole.findFirst({
+      where: {
+        OR: [{ slug }, { name: { equals: cleanName, mode: 'insensitive' } }],
+      },
+    });
+    if (existing) {
+      throw new BadRequestException(`A role named '${cleanName}' already exists.`);
+    }
 
-    await this.prisma.auditLog.create({
+    const created = await this.prisma.adminRole.create({
       data: {
-        userId: actorId || 'ADMIN',
-        userEmail: actorName || null,
-        userRole: 'ADMIN',
-        action: 'ROLE_PERMISSIONS_UPDATED',
-        entityType: 'User',
-        entityId: dto.roleId,
-        details: JSON.stringify({
-          roleId: dto.roleId,
-          moduleCount: Object.keys(dto.permissions || {}).length,
-        }),
+        name: cleanName,
+        slug,
+        description: dto.description?.trim() || '',
+        isSystemProtected: false,
+      },
+    });
+
+    const initialPermissions = dto.permissions || { dashboard: ['view'] };
+    for (const [moduleKey, actions] of Object.entries(initialPermissions)) {
+      if (Array.isArray(actions) && actions.length > 0) {
+        await this.prisma.adminRolePermission.create({
+          data: {
+            roleId: created.id,
+            moduleKey,
+            actions,
+          },
+        });
+      }
+    }
+
+    return {
+      success: true,
+      message: `Role '${created.name}' created successfully.`,
+      role: created,
+    };
+  }
+
+  async updateRole(id: string, dto: UpdateAdminRoleDto) {
+    this.ensureDb();
+    await this.ensureDefaultRolesSeeded();
+
+    const existing = await this.resolveRoleRecord(id);
+    if (!existing) {
+      throw new NotFoundException(`Role '${id}' was not found.`);
+    }
+
+    if (existing.isSystemProtected && dto.name && dto.name.trim() !== existing.name) {
+      throw new BadRequestException(`System role '${existing.name}' cannot be renamed.`);
+    }
+
+    const nextName = dto.name?.trim() || existing.name;
+    const updated = await this.prisma.adminRole.update({
+      where: { id: existing.id },
+      data: {
+        name: nextName,
+        ...(dto.description !== undefined ? { description: dto.description.trim() } : {}),
       },
     });
 
     return {
       success: true,
-      message: `Permissions updated successfully for role '${dto.roleId}'.`,
-      permissions: dto.permissions,
+      message: `Role '${updated.name}' updated.`,
+      role: updated,
+    };
+  }
+
+  async deleteRole(id: string) {
+    this.ensureDb();
+    await this.ensureDefaultRolesSeeded();
+
+    const existing = await this.resolveRoleRecord(id);
+    if (!existing) {
+      throw new NotFoundException(`Role '${id}' was not found.`);
+    }
+    if (existing.isSystemProtected) {
+      throw new BadRequestException(`Protected role '${existing.name}' cannot be deleted.`);
+    }
+
+    const assignedCount = await this.prisma.user.count({
+      where: { adminRoleId: existing.id, status: { not: 'DELETED' } },
+    });
+    if (assignedCount > 0) {
+      throw new BadRequestException(
+        `Cannot delete '${existing.name}' while ${assignedCount} active user(s) are assigned to it.`,
+      );
+    }
+
+    await this.prisma.adminRole.delete({ where: { id: existing.id } });
+    return {
+      success: true,
+      message: `Role '${existing.name}' deleted.`,
+    };
+  }
+
+  async getRolePermissions() {
+    this.ensureDb();
+    await this.ensureDefaultRolesSeeded();
+
+    const roles = await this.prisma.adminRole.findMany({
+      include: { permissions: true },
+      orderBy: [{ isSystemProtected: 'desc' }, { createdAt: 'asc' }],
+    });
+
+    const matrix: Record<string, Record<string, string[]>> = {};
+    for (const r of roles) {
+      const moduleMap: Record<string, string[]> = {};
+      for (const p of r.permissions) {
+        if (Array.isArray(p.actions)) {
+          moduleMap[p.moduleKey] = p.actions.map(String);
+        }
+      }
+      matrix[r.id] = moduleMap;
+    }
+
+    return {
+      data: matrix,
+      roles: roles.map((r) => ({
+        id: r.id,
+        slug: r.slug,
+        name: r.name,
+        description: r.description,
+        isSystemProtected: r.isSystemProtected,
+      })),
+      modules: RBAC_MODULE_GROUPS,
+    };
+  }
+
+  async updateRolePermissions(
+    dto: UpdateRolePermissionsDto,
+    _actorId?: string,
+    _actorName?: string,
+  ) {
+    this.ensureDb();
+    await this.ensureDefaultRolesSeeded();
+
+    const role = await this.resolveRoleRecord(dto.roleId);
+    if (!role) {
+      throw new NotFoundException(`Role '${dto.roleId}' was not found.`);
+    }
+
+    const sanitized: Record<string, string[]> = {};
+    const validModuleIds = new Set(ALL_RBAC_MODULES.map((m) => m.moduleId));
+
+    for (const [moduleKey, actions] of Object.entries(dto.permissions || {})) {
+      if (!validModuleIds.has(moduleKey) || !Array.isArray(actions)) continue;
+      const modSpec = ALL_RBAC_MODULES.find((m) => m.moduleId === moduleKey)!;
+      const validActions = new Set<string>(modSpec.supportedActions.map((a) => a.key));
+      const cleanActions = Array.from(new Set(actions.filter((a) => validActions.has(a))));
+      if (cleanActions.length > 0) {
+        sanitized[moduleKey] = cleanActions;
+      }
+    }
+
+    // Lockout protection: Super Admin always retains roles_permissions & settings control
+    if (role.slug === 'super-admin') {
+      sanitized.roles_permissions = ['view', 'create', 'edit', 'delete'];
+      sanitized.settings = ['view', 'edit'];
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.adminRolePermission.deleteMany({
+        where: { roleId: role.id },
+      });
+
+      const rows = Object.entries(sanitized).map(([moduleKey, actions]) => ({
+        roleId: role.id,
+        moduleKey,
+        actions,
+      }));
+      if (rows.length > 0) {
+        await tx.adminRolePermission.createMany({ data: rows });
+      }
+    });
+
+    return {
+      success: true,
+      message: `Permissions updated successfully for role '${role.name}'.`,
+      roleId: role.id,
+      permissions: sanitized,
     };
   }
 }
-

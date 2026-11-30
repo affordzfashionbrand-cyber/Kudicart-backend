@@ -61,6 +61,9 @@ export class AdminDashboardService {
     }
 
     const unassignedCount = statusCountMap.READY_FOR_PICKUP || 0;
+    const currentOrdersCount = orders.filter(
+      (o) => !['DELIVERED', 'CANCELLED', 'FAILED', 'RETURNED'].includes(o.status),
+    ).length;
     const totalOrders = orders.length;
     const nonCancelledOrders = orders.filter(
       (o) => o.status !== 'CANCELLED' && o.status !== 'FAILED',
@@ -104,12 +107,14 @@ export class AdminDashboardService {
 
     return {
       actionRequired: {
+        currentOrdersCount,
         unassignedCount,
         pendingBoutiquesCount: pendingVendors.length,
         driverKycCount: pendingDrivers.length,
         openTicketsCount: supportTicketsOpen,
       },
       operationalQueues: {
+        currentOrders: currentOrdersCount,
         readyForPickup: statusCountMap.READY_FOR_PICKUP,
         pendingBoutiques: pendingVendors.length,
         pendingDrivers: pendingDrivers.length,

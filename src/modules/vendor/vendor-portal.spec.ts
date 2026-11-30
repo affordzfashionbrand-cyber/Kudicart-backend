@@ -23,7 +23,6 @@ import { VendorService } from './vendor.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { FirebaseAdminService } from '../auth/firebase-admin.service';
 import { EmailService } from '../notifications/email.service';
-import { AdminAuditService } from '../admin/services/admin-audit.service';
 import { OrdersService } from '../orders/orders.service';
 import { OrderTransitionService } from '../orders/order-transition.service';
 import { Role } from '../../common/enums/role.enum';
@@ -105,7 +104,6 @@ describe('Vendor Management & Operations Suite', () => {
         { provide: PrismaService, useValue: mockPrisma },
         { provide: FirebaseAdminService, useValue: mockFirebaseAdmin },
         { provide: EmailService, useValue: mockEmailService },
-        { provide: AdminAuditService, useValue: mockAuditService },
         { provide: OrdersService, useValue: mockOrdersService },
         { provide: OrderTransitionService, useValue: {} },
       ],

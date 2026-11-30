@@ -71,6 +71,14 @@ export class OnboardVendorDto {
 
   @IsOptional()
   @IsString()
+  role?: string;
+
+  @IsOptional()
+  @IsString()
+  roleId?: string;
+
+  @IsOptional()
+  @IsString()
   category?: string;
 
   @IsOptional()

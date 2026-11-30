@@ -20,7 +20,6 @@ import { AdminReviewsController } from './controllers/admin-reviews.controller';
 import { AdminSupportController } from './controllers/admin-support.controller';
 import { AdminUserAccessController } from './controllers/admin-user-access.controller';
 import { AdminReportsController } from './controllers/admin-reports.controller';
-import { AdminAuditController } from './controllers/admin-audit.controller';
 import { AdminNotificationsController } from './controllers/admin-notifications.controller';
 import { AdminSettingsController } from './controllers/admin-settings.controller';
 
@@ -37,11 +36,11 @@ import { AdminReviewsService } from './services/admin-reviews.service';
 import { AdminSupportService } from './services/admin-support.service';
 import { AdminAccessService } from './services/admin-access.service';
 import { AdminReportsService } from './services/admin-reports.service';
-import { AdminAuditService } from './services/admin-audit.service';
 import { AdminNotificationsService } from './services/admin-notifications.service';
 import { AdminSettingsService } from './services/admin-settings.service';
 
 import { OrdersDomainModule } from '../orders/orders-domain.module';
+import { PermissionsGuard } from '../../common/guards/permissions.guard';
 
 @Module({
   imports: [PrismaModule, OrdersDomainModule],
@@ -63,7 +62,6 @@ import { OrdersDomainModule } from '../orders/orders-domain.module';
     AdminSupportController,
     AdminUserAccessController,
     AdminReportsController,
-    AdminAuditController,
     AdminNotificationsController,
     AdminSettingsController,
   ],
@@ -81,9 +79,9 @@ import { OrdersDomainModule } from '../orders/orders-domain.module';
     AdminSupportService,
     AdminAccessService,
     AdminReportsService,
-    AdminAuditService,
     AdminNotificationsService,
     AdminSettingsService,
+    PermissionsGuard,
   ],
   exports: [
     AdminAuthService,
@@ -98,9 +96,9 @@ import { OrdersDomainModule } from '../orders/orders-domain.module';
     AdminSupportService,
     AdminAccessService,
     AdminReportsService,
-    AdminAuditService,
     AdminNotificationsService,
     AdminSettingsService,
+    PermissionsGuard,
   ],
 })
 export class AdminModule {}

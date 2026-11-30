@@ -28,6 +28,20 @@ export class AdminSupportService {
     @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
+  private readonly ticketInclude = {
+    user: {
+      include: {
+        driverProfile: true,
+      },
+    },
+    order: {
+      include: {
+        items: true,
+        address: true,
+      },
+    },
+  } as const;
+
   private ensureDb() {
     if (!this.prisma.isConnectedToDb) {
       throw new ServiceUnavailableException('Database connection unavailable');
@@ -46,11 +60,20 @@ export class AdminSupportService {
           : 'General Support Inquiry';
     const addr = (t.order?.deliveryAddress as any) || t.order?.address || null;
     const locationParts = [addr?.locality, addr?.city].filter(Boolean);
-    const location = locationParts.length > 0 ? locationParts.join(', ') : 'Customer Account';
+    const isDriver = t.user?.role === Role.DRIVER || Boolean(t.user?.driverProfile);
+    const driverProfile = t.user?.driverProfile || null;
+    const location =
+      locationParts.length > 0
+        ? locationParts.join(', ')
+        : isDriver
+          ? driverProfile?.vehicleNumber || 'Driver Partner App'
+          : 'Customer Account';
 
     return {
       id: t.id,
       userId: t.userId,
+      ticketSource: (isDriver ? 'DRIVER' : 'CUSTOMER') as 'CUSTOMER' | 'DRIVER',
+      requesterRole: t.user?.role || 'CUSTOMER',
       orderId: t.orderId,
       orderNumber: t.order?.orderNumber || '',
       orderAmount: Number(t.order?.grandTotal || 0),
@@ -58,10 +81,21 @@ export class AdminSupportService {
       orderProductSummary,
       location,
       timeAgo: formatTimeAgo(t.createdAt),
-      customerName: t.user?.name || 'Customer',
+      customerName: t.user?.name || (isDriver ? 'Delivery Partner' : 'Customer'),
       customerEmail: t.user?.email || '',
       customerPhone: t.user?.phone || '',
-      customerTier: 'Verified Customer',
+      customerTier: isDriver
+        ? `Driver Partner (${driverProfile?.vehicleType || 'Courier'})`
+        : 'Verified Customer',
+      driverInfo: driverProfile
+        ? {
+            id: driverProfile.id,
+            vehicleType: driverProfile.vehicleType || null,
+            vehicleNumber: driverProfile.vehicleNumber || null,
+            kycStatus: driverProfile.kycStatus || 'PENDING',
+            isOnline: Boolean(driverProfile.isOnline),
+          }
+        : null,
       subject: t.title,
       title: t.title,
       description: t.description || '',
@@ -81,65 +115,113 @@ export class AdminSupportService {
   async listTickets(query: AdminQueryDto) {
     this.ensureDb();
 
-    const rows = await this.prisma.supportTicket.findMany({
-      include: {
-        user: true,
-        order: {
-          include: {
-            items: true,
-            address: true,
-          },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    let tickets = rows.map((t) => this.formatTicket(t));
+    const andConditions: any[] = [];
 
     if (query.search && query.search.trim()) {
-      const q = query.search.toLowerCase().trim();
-      tickets = tickets.filter(
-        (t) =>
-          t.id.toLowerCase().includes(q) ||
-          t.customerName.toLowerCase().includes(q) ||
-          t.customerEmail.toLowerCase().includes(q) ||
-          t.orderNumber.toLowerCase().includes(q) ||
-          t.subject.toLowerCase().includes(q) ||
-          t.description.toLowerCase().includes(q),
-      );
-    }
-
-    if (query.status && query.status !== 'ALL') {
-      tickets = tickets.filter((t) => t.status === query.status);
+      const q = query.search.trim();
+      andConditions.push({
+        OR: [
+          { id: { contains: q, mode: 'insensitive' } },
+          { title: { contains: q, mode: 'insensitive' } },
+          { description: { contains: q, mode: 'insensitive' } },
+          { user: { name: { contains: q, mode: 'insensitive' } } },
+          { user: { email: { contains: q, mode: 'insensitive' } } },
+          { user: { phone: { contains: q, mode: 'insensitive' } } },
+          { order: { orderNumber: { contains: q, mode: 'insensitive' } } },
+        ],
+      });
     }
 
     if (query.category && query.category !== 'ALL') {
-      tickets = tickets.filter((t) => t.category === query.category);
+      andConditions.push({ category: query.category });
     }
 
     if (query.priority && query.priority !== 'ALL') {
-      tickets = tickets.filter((t) => t.priority === query.priority);
+      andConditions.push({ priority: query.priority });
     }
 
     if (query.assignee && query.assignee !== 'ALL') {
       if (query.assignee === 'UNASSIGNED') {
-        tickets = tickets.filter((t) => t.assignee.toLowerCase() === 'unassigned');
+        andConditions.push({
+          OR: [{ assignee: null }, { assignee: '' }, { assignee: 'Unassigned' }],
+        });
       } else {
-        tickets = tickets.filter((t) =>
-          t.assignee.toLowerCase().includes(query.assignee!.toLowerCase()),
-        );
+        andConditions.push({
+          assignee: { contains: query.assignee, mode: 'insensitive' },
+        });
       }
     }
+
+    const baseWithoutSource = andConditions.length > 0 ? { AND: andConditions } : {};
+    const sourceNorm = (query.source || 'ALL').trim().toUpperCase();
+    const sourceFilter =
+      sourceNorm === 'DRIVER'
+        ? {
+            OR: [
+              { user: { role: Role.DRIVER } },
+              { user: { driverProfile: { isNot: null } } },
+            ],
+          }
+        : sourceNorm === 'CUSTOMER'
+          ? {
+              AND: [
+                { user: { role: Role.CUSTOMER } },
+                { user: { driverProfile: { is: null } } },
+              ],
+            }
+          : null;
+
+    const baseWhere = sourceFilter
+      ? { AND: [...andConditions, sourceFilter] }
+      : baseWithoutSource;
+
+    const filteredWhere = {
+      ...(Object.keys(baseWhere).length > 0 ? baseWhere : {}),
+      ...(query.status && query.status !== 'ALL' ? { status: query.status as any } : {}),
+    };
+
+    const [rows, allMatchingForCounts, allForSourceCounts] = await Promise.all([
+      this.prisma.supportTicket.findMany({
+        where: filteredWhere,
+        include: this.ticketInclude,
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.supportTicket.findMany({
+        where: baseWhere,
+        select: { status: true },
+      }),
+      this.prisma.supportTicket.findMany({
+        where: baseWithoutSource,
+        select: {
+          user: {
+            select: {
+              role: true,
+              driverProfile: { select: { id: true } },
+            },
+          },
+        },
+      }),
+    ]);
+
+    const tickets = rows.map((t) => this.formatTicket(t));
+    const driverCount = allForSourceCounts.filter(
+      (t) => t.user?.role === Role.DRIVER || Boolean(t.user?.driverProfile),
+    ).length;
 
     return {
       data: tickets,
       total: tickets.length,
       counts: {
-        all: tickets.length,
-        open: tickets.filter((t) => t.status === 'OPEN').length,
-        inProgress: tickets.filter((t) => t.status === 'IN_PROGRESS').length,
-        resolved: tickets.filter((t) => t.status === 'RESOLVED').length,
-        closed: tickets.filter((t) => t.status === 'CLOSED').length,
+        all: allMatchingForCounts.length,
+        open: allMatchingForCounts.filter((t) => t.status === 'OPEN').length,
+        inProgress: allMatchingForCounts.filter((t) => t.status === 'IN_PROGRESS').length,
+        resolved: allMatchingForCounts.filter((t) => t.status === 'RESOLVED').length,
+        closed: allMatchingForCounts.filter((t) => t.status === 'CLOSED').length,
+      },
+      sourceCounts: {
+        all: allForSourceCounts.length,
+        customer: allForSourceCounts.length - driverCount,
+        driver: driverCount,
       },
     };
   }
@@ -152,15 +234,7 @@ export class AdminSupportService {
       where: {
         OR: [{ id }, { id: cleanId }],
       },
-      include: {
-        user: true,
-        order: {
-          include: {
-            items: true,
-            address: true,
-          },
-        },
-      },
+      include: this.ticketInclude,
     });
 
     if (!ticket) {
@@ -183,15 +257,7 @@ export class AdminSupportService {
       where: {
         OR: [{ id }, { id: cleanId }],
       },
-      include: {
-        user: true,
-        order: {
-          include: {
-            items: true,
-            address: true,
-          },
-        },
-      },
+      include: this.ticketInclude,
     });
 
     if (!existing) {
@@ -219,15 +285,7 @@ export class AdminSupportService {
             ? { resolvedAt: new Date() }
             : {}),
         },
-        include: {
-          user: true,
-          order: {
-            include: {
-              items: true,
-              address: true,
-            },
-          },
-        },
+        include: this.ticketInclude,
       });
 
       await tx.auditLog.create({
@@ -252,6 +310,8 @@ export class AdminSupportService {
     });
 
     if (this.notificationsService && updated.userId) {
+      const isDriverTicket =
+        updated.user?.role === Role.DRIVER || Boolean(updated.user?.driverProfile);
       const statusLabel = updated.status.replace(/_/g, ' ');
       const bodyText = updated.resolutionRemarks
         ? `Support update (${statusLabel}): ${updated.resolutionRemarks}`
@@ -259,14 +319,17 @@ export class AdminSupportService {
       void this.notificationsService
         .sendNotification({
           recipientUserId: updated.userId,
-          recipientRole: Role.CUSTOMER,
+          recipientRole: isDriverTicket ? Role.DRIVER : Role.CUSTOMER,
           category: 'ALERT',
-          title: `Concierge Update • #${updated.id}`,
+          title: isDriverTicket
+            ? `Driver Support Update • #${updated.id}`
+            : `Concierge Update • #${updated.id}`,
           body: bodyText,
           data: {
             ticketId: updated.id,
+            ticketSource: isDriverTicket ? 'DRIVER' : 'CUSTOMER',
             ...(updated.orderId ? { orderId: updated.orderId } : {}),
-            route: '/support',
+            route: isDriverTicket ? '/profile/help-support' : '/support',
           },
         })
         .catch(() => {});
