@@ -18,6 +18,18 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { Role } from '../../common/enums/role.enum';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { FirebaseLoginDto } from '../auth/dto/firebase-login.dto';
+import {
+  CreateVendorBannerDto,
+  CreateVendorProductDto,
+  ReconcileVendorReturnDto,
+  RejectVendorOrderDto,
+  UpdateOperatingHoursDto,
+  UpdateStoreStatusDto,
+  UpdateVendorProductStatusDto,
+  UpdateVendorProductStockDto,
+  UpdateVendorProfileDto,
+  VendorProductsQueryDto,
+} from './dto/vendor.dto';
 
 @Controller('api/v1/vendor')
 export class VendorController {
@@ -47,14 +59,7 @@ export class VendorController {
   @Roles(Role.VENDOR, Role.ADMIN)
   async updateProfile(
     @CurrentUser() user: AuthenticatedUser,
-    @Body()
-    body: {
-      name?: string;
-      phone?: string;
-      storeName?: string;
-      contactPerson?: string;
-      address?: string;
-    },
+    @Body() body: UpdateVendorProfileDto,
   ) {
     return this.vendorService.updateProfile(user.id, body);
   }
@@ -127,7 +132,7 @@ export class VendorController {
   async rejectOrder(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
-    @Body() body?: { reason?: string; expectedVersion?: number },
+    @Body() body?: RejectVendorOrderDto,
   ) {
     return this.vendorService.rejectOrder(
       user.id,
@@ -145,7 +150,7 @@ export class VendorController {
   async reconcileReturn(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
-    @Body() body?: { note?: string },
+    @Body() body?: ReconcileVendorReturnDto,
   ) {
     return this.vendorService.reconcileReturn(user.id, user.role, id, body?.note);
   }
@@ -164,7 +169,7 @@ export class VendorController {
   @Roles(Role.VENDOR, Role.ADMIN)
   async toggleStoreStatus(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { isOnline: boolean },
+    @Body() body: UpdateStoreStatusDto,
   ) {
     return this.vendorService.toggleStoreStatus(user.id, body.isOnline);
   }
@@ -174,7 +179,7 @@ export class VendorController {
   @Roles(Role.VENDOR, Role.ADMIN)
   async updateOperatingHours(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { operatingHours: any; autoScheduleEnabled?: boolean },
+    @Body() body: UpdateOperatingHoursDto,
   ) {
     return this.vendorService.updateOperatingHours(user.id, body);
   }
@@ -195,7 +200,7 @@ export class VendorController {
   @Roles(Role.VENDOR, Role.ADMIN)
   async getProducts(
     @CurrentUser() user: AuthenticatedUser,
-    @Query() query: any,
+    @Query() query: VendorProductsQueryDto,
   ) {
     return this.vendorService.getProducts(user.id, user.role, query);
   }
@@ -206,7 +211,7 @@ export class VendorController {
   @Roles(Role.VENDOR, Role.ADMIN)
   async createProduct(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: any,
+    @Body() body: CreateVendorProductDto,
   ) {
     return this.vendorService.createProduct(user.id, user.role, body);
   }
@@ -217,7 +222,7 @@ export class VendorController {
   async updateProductStatus(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
-    @Body() body: { status: string },
+    @Body() body: UpdateVendorProductStatusDto,
   ) {
     return this.vendorService.updateProductStatus(user.id, user.role, id, body.status);
   }
@@ -228,7 +233,7 @@ export class VendorController {
   async updateProductStock(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
-    @Body() body: { stock: number },
+    @Body() body: UpdateVendorProductStockDto,
   ) {
     return this.vendorService.updateProductStock(user.id, user.role, id, body.stock);
   }
@@ -242,24 +247,20 @@ export class VendorController {
     return this.vendorService.getBanners(user.id, user.role);
   }
 
+  @Get('banners/eligible-targets')
+  @UseGuards(FirebaseAuthGuard, RolesGuard)
+  @Roles(Role.VENDOR, Role.ADMIN)
+  async getBannerEligibleTargets(@CurrentUser() user: AuthenticatedUser) {
+    return this.vendorService.getBannerEligibleTargets(user.id, user.role);
+  }
+
   @Post('banners')
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(FirebaseAuthGuard, RolesGuard)
   @Roles(Role.VENDOR, Role.ADMIN)
   async createBanner(
     @CurrentUser() user: AuthenticatedUser,
-    @Body()
-    body: {
-      title: string;
-      subtitle?: string;
-      discountText?: string;
-      imageUrl: string;
-      placement?: 'HERO_CAROUSEL' | 'EDITORIAL_STRIP' | 'MODERN_REDEFINED';
-      targetGender?: string;
-      tag?: string;
-      actionType?: string;
-      actionValue?: string;
-    },
+    @Body() body: CreateVendorBannerDto,
   ) {
     return this.vendorService.createBanner(user.id, user.role, body);
   }
@@ -272,5 +273,34 @@ export class VendorController {
     @Param('id') id: string,
   ) {
     return this.vendorService.deleteBanner(user.id, user.role, id);
+  }
+
+  // --- Vendor-Scoped Customer Reviews ---
+
+  @Get('reviews')
+  @UseGuards(FirebaseAuthGuard, RolesGuard)
+  @Roles(Role.VENDOR, Role.ADMIN)
+  async getReviews(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('search') search?: string,
+    @Query('rating') rating?: string,
+  ) {
+    return this.vendorService.getReviews(user.id, user.role, { search, rating });
+  }
+
+  // --- Vendor-Scoped Reports & Settlements ---
+
+  @Get('reports')
+  @UseGuards(FirebaseAuthGuard, RolesGuard)
+  @Roles(Role.VENDOR, Role.ADMIN)
+  async getReports(@CurrentUser() user: AuthenticatedUser) {
+    return this.vendorService.getReports(user.id, user.role);
+  }
+
+  @Get('reports/export')
+  @UseGuards(FirebaseAuthGuard, RolesGuard)
+  @Roles(Role.VENDOR, Role.ADMIN)
+  async exportReportsCsv(@CurrentUser() user: AuthenticatedUser) {
+    return this.vendorService.exportReportsCsv(user.id, user.role);
   }
 }

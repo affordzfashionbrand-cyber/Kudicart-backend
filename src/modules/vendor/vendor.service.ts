@@ -71,10 +71,7 @@ export class VendorService {
     }
   }
 
-  private async resolveVendor(userId: string, role: string) {
-    if (role === Role.ADMIN) {
-      return null;
-    }
+  private async resolveVendor(userId: string, _role: string) {
     const vendor = await this.prisma.vendor.findFirst({ where: { userId } });
     if (!vendor) {
       throw new ForbiddenException('Vendor store account is not linked to your user profile');
@@ -96,7 +93,7 @@ export class VendorService {
       throw new NotFoundException(`Order '${orderId}' not found`);
     }
 
-    if (vendor && order.vendorId !== vendor.id) {
+    if (order.vendorId !== vendor.id || order.fulfillmentType !== 'VENDOR') {
       throw new ForbiddenException('Order does not belong to your vendor store');
     }
 
@@ -302,10 +299,10 @@ export class VendorService {
     this.ensureDbConnected();
     const vendor = await this.resolveVendor(userId, role);
 
-    const where: any = {};
-    if (vendor) {
-      where.vendorId = vendor.id;
-    }
+    const where: any = {
+      vendorId: vendor.id,
+      fulfillmentType: 'VENDOR',
+    };
     if (status && status !== 'ALL') {
       where.status = status;
     }
@@ -694,10 +691,10 @@ export class VendorService {
   async getProducts(userId: string, role: string, query?: any) {
     this.ensureDbConnected();
     const vendor = await this.resolveVendor(userId, role);
-    const where: any = {};
-    if (vendor) {
-      where.vendorId = vendor.id;
-    }
+    const where: any = {
+      vendorId: vendor.id,
+      fulfillmentType: 'VENDOR',
+    };
     if (query?.search) {
       where.OR = [
         { title: { contains: query.search, mode: 'insensitive' } },
@@ -730,6 +727,7 @@ export class VendorService {
         originalPrice: p.originalPrice,
         discount: p.discount,
         stockQuantity: p.stockQuantity,
+        stockStatus: p.stockQuantity <= 0 ? 'OUT_OF_STOCK' : p.stockQuantity <= 5 ? 'LOW_STOCK' : 'IN_STOCK',
         listingStatus: p.listingStatus,
         image: p.image,
         sizes: p.sizes,
@@ -742,26 +740,53 @@ export class VendorService {
   async createProduct(userId: string, role: string, body: any) {
     this.ensureDbConnected();
     const vendor = await this.resolveVendor(userId, role);
-    if (!vendor) {
-      throw new ForbiddenException('Vendor store not linked to user');
+
+    const title = String(body.title || '').trim();
+    const categoryId = String(body.categoryId || '').trim();
+    const price = Number(body.price);
+    const originalPrice = Number(body.originalPrice || body.price);
+    const stockQuantity = Number(body.stockQuantity ?? 10);
+
+    if (!title) {
+      throw new BadRequestException('Product title is required.');
     }
+    if (!categoryId) {
+      throw new BadRequestException('Product category is required.');
+    }
+    if (!Number.isFinite(price) || price <= 0) {
+      throw new BadRequestException('Selling price must be greater than 0.');
+    }
+    if (!Number.isFinite(stockQuantity) || stockQuantity < 0) {
+      throw new BadRequestException('Stock quantity must be 0 or greater.');
+    }
+
+    const category = await this.prisma.category.findUnique({ where: { id: categoryId } });
+    if (!category) {
+      throw new BadRequestException('Selected category does not exist.');
+    }
+
+    const discountPct =
+      originalPrice > price ? Math.round(((originalPrice - price) / originalPrice) * 100) : 0;
 
     const product = await this.prisma.product.create({
       data: {
         vendorId: vendor.id,
+        darkStoreHubId: null,
         fulfillmentType: 'VENDOR',
-        categoryId: body.categoryId,
-        title: body.title,
-        brand: body.brand || vendor.storeName,
-        description: body.description || '',
-        price: Number(body.price),
-        originalPrice: Number(body.originalPrice || body.price),
-        discount: body.discount || '0% OFF',
-        stockQuantity: Number(body.stockQuantity || 10),
-        listingStatus: body.listingStatus || 'ACTIVE',
+        categoryId,
+        title,
+        brand: String(body.brand || '').trim() || vendor.storeName,
+        description: String(body.description || '').trim(),
+        price,
+        originalPrice: originalPrice >= price ? originalPrice : price,
+        discount: body.discount || (discountPct > 0 ? `${discountPct}% OFF` : '0% OFF'),
+        stockQuantity,
+        listingStatus: body.listingStatus === 'DRAFT' ? 'DRAFT' : 'ACTIVE',
         sizes: Array.isArray(body.sizes) && body.sizes.length > 0 ? body.sizes : ['Free Size'],
-        image: body.image || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=600&q=80',
-        altText: body.title,
+        image:
+          String(body.image || '').trim() ||
+          'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=600&q=80',
+        altText: title,
         galleryImages: Array.isArray(body.galleryImages) ? body.galleryImages : [],
         tags: Array.isArray(body.tags) ? body.tags : [],
         readyToShip: true,
@@ -781,7 +806,7 @@ export class VendorService {
     const vendor = await this.resolveVendor(userId, role);
     const product = await this.prisma.product.findUnique({ where: { id: productId } });
     if (!product) throw new NotFoundException('Product not found');
-    if (vendor && product.vendorId !== vendor.id) {
+    if (product.vendorId !== vendor.id) {
       throw new ForbiddenException('Product does not belong to your boutique');
     }
 
@@ -797,7 +822,7 @@ export class VendorService {
     const vendor = await this.resolveVendor(userId, role);
     const product = await this.prisma.product.findUnique({ where: { id: productId } });
     if (!product) throw new NotFoundException('Product not found');
-    if (vendor && product.vendorId !== vendor.id) {
+    if (product.vendorId !== vendor.id) {
       throw new ForbiddenException('Product does not belong to your boutique');
     }
 
@@ -813,7 +838,7 @@ export class VendorService {
   async getBanners(userId: string, role: string) {
     this.ensureDbConnected();
     const vendor = await this.resolveVendor(userId, role);
-    const where: any = vendor ? { vendorId: vendor.id } : { vendorId: { not: null } };
+    const where: any = { vendorId: vendor.id };
 
     const banners = await this.prisma.homeBanner.findMany({
       where,
@@ -827,6 +852,66 @@ export class VendorService {
       vendorId: vendor?.id || null,
       storeName: vendor?.storeName || 'All Vendors',
       banners,
+    };
+  }
+
+  async getBannerEligibleTargets(userId: string, role: string) {
+    this.ensureDbConnected();
+    const vendor = await this.resolveVendor(userId, role);
+
+    const vendorProducts = await this.prisma.product.findMany({
+      where: {
+        vendorId: vendor.id,
+        fulfillmentType: 'VENDOR',
+      },
+      include: { category: { select: { id: true, name: true } } },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const categoryMap = new Map<string, { id: string; name: string; productCount: number }>();
+    for (const p of vendorProducts) {
+      if (p.categoryId) {
+        const existing = categoryMap.get(p.categoryId);
+        if (existing) {
+          existing.productCount += 1;
+        } else {
+          categoryMap.set(p.categoryId, {
+            id: p.categoryId,
+            name: p.category?.name || p.categoryId,
+            productCount: 1,
+          });
+        }
+      }
+    }
+
+    const placementSettings = this.homeContentService
+      ? await this.homeContentService.getBannerPlacementSettings()
+      : {
+          HERO_CAROUSEL: { label: 'Home Hero Carousel', customerVisible: true, vendorAllowed: true },
+          EDITORIAL_STRIP: { label: 'Editorial Strip', customerVisible: true, vendorAllowed: true },
+          MODERN_REDEFINED: { label: 'Modern Redefined', customerVisible: true, vendorAllowed: false },
+        };
+
+    const allowedPlacements = Object.entries(placementSettings)
+      .filter(([, cfg]: [string, any]) => cfg.customerVisible !== false && cfg.vendorAllowed !== false)
+      .map(([key, cfg]: [string, any]) => ({
+        value: key,
+        label: cfg.label || key,
+      }));
+
+    return {
+      vendorId: vendor.id,
+      storeName: vendor.storeName,
+      categories: Array.from(categoryMap.values()),
+      products: vendorProducts.map((p) => ({
+        id: p.id,
+        title: p.title,
+        price: p.price,
+        categoryId: p.categoryId,
+        categoryName: p.category?.name || 'Category',
+        image: p.image,
+      })),
+      allowedPlacements,
     };
   }
 
@@ -845,13 +930,12 @@ export class VendorService {
       tag?: string;
       actionType?: string;
       actionValue?: string;
+      categoryId?: string;
+      productId?: string;
     },
   ) {
     this.ensureDbConnected();
     const vendor = await this.resolveVendor(userId, role);
-    if (!vendor) {
-      throw new ForbiddenException('Vendor store account is required to submit a promotional banner.');
-    }
 
     const title1 = String(body.title || body.title1 || '').trim();
     const imageUrl = String(body.imageUrl || '').trim();
@@ -862,15 +946,65 @@ export class VendorService {
       throw new BadRequestException('Banner image URL is required.');
     }
 
+    const placementSettings = this.homeContentService
+      ? await this.homeContentService.getBannerPlacementSettings()
+      : null;
+    const requestedPlacement = String(body.placement || 'HERO_CAROUSEL');
     const validPlacements = new Set(['HERO_CAROUSEL', 'EDITORIAL_STRIP', 'MODERN_REDEFINED']);
-    const placement = validPlacements.has(String(body.placement || ''))
-      ? (body.placement as any)
-      : 'HERO_CAROUSEL';
+    if (!validPlacements.has(requestedPlacement)) {
+      throw new BadRequestException('Invalid banner placement selected.');
+    }
+    if (placementSettings) {
+      const cfg = (placementSettings as Record<string, any>)[requestedPlacement];
+      if (!cfg || cfg.customerVisible === false || cfg.vendorAllowed === false) {
+        throw new BadRequestException(
+          `Placement "${requestedPlacement}" is currently disabled for vendor promotional banners by Central Admin.`,
+        );
+      }
+    }
 
-    const validActions = new Set(['CATEGORY', 'PRODUCT', 'BRAND', 'SEARCH_QUERY', 'NONE']);
-    const actionType = validActions.has(String(body.actionType || ''))
-      ? (body.actionType as any)
-      : 'BRAND';
+    const requestedActionType = String(body.actionType || '').trim().toUpperCase();
+    if (requestedActionType !== 'CATEGORY' && requestedActionType !== 'PRODUCT') {
+      throw new BadRequestException(
+        'Vendors can only create Category banners or Product banners for their own catalog.',
+      );
+    }
+
+    let targetCategoryId: string | null = null;
+    let targetProductId: string | null = null;
+    let resolvedActionValue = '';
+
+    if (requestedActionType === 'PRODUCT') {
+      const prodId = String(body.productId || body.actionValue || '').trim();
+      if (!prodId) {
+        throw new BadRequestException('Please select one of your boutique products for this banner.');
+      }
+      const ownedProduct = await this.prisma.product.findFirst({
+        where: { id: prodId, vendorId: vendor.id, fulfillmentType: 'VENDOR' },
+      });
+      if (!ownedProduct) {
+        throw new ForbiddenException(
+          'You can only create product banners for products belonging to your own boutique.',
+        );
+      }
+      targetProductId = ownedProduct.id;
+      resolvedActionValue = ownedProduct.id;
+    } else {
+      const catId = String(body.categoryId || body.actionValue || '').trim();
+      if (!catId) {
+        throw new BadRequestException('Please select a category where your boutique has products.');
+      }
+      const ownedInCategory = await this.prisma.product.count({
+        where: { vendorId: vendor.id, fulfillmentType: 'VENDOR', categoryId: catId },
+      });
+      if (ownedInCategory === 0) {
+        throw new ForbiddenException(
+          'You can only create category banners for categories in which your boutique has active products.',
+        );
+      }
+      targetCategoryId = catId;
+      resolvedActionValue = catId;
+    }
 
     const discountText = body.discountText ? String(body.discountText).trim() : null;
     const tag = body.tag ? String(body.tag).trim() : discountText || vendor.storeName.toUpperCase();
@@ -878,21 +1012,25 @@ export class VendorService {
     const banner = await this.prisma.homeBanner.create({
       data: {
         vendorId: vendor.id,
-        placement,
+        placement: requestedPlacement as any,
         tag,
         title1,
         title2: body.subtitle || body.title2 ? String(body.subtitle || body.title2).trim() : null,
         discountText,
         imageUrl,
         targetGender: body.targetGender || 'All',
-        actionType,
-        actionValue: body.actionValue ? String(body.actionValue).trim() : vendor.storeName,
+        actionType: requestedActionType as any,
+        actionValue: resolvedActionValue,
+        categoryId: targetCategoryId,
+        productId: targetProductId,
         status: 'PENDING',
         isActive: false,
         displayOrder: 100,
       },
       include: {
         vendor: { select: { id: true, storeName: true } },
+        category: { select: { id: true, name: true } },
+        product: { select: { id: true, title: true } },
       },
     });
 
@@ -919,7 +1057,7 @@ export class VendorService {
     if (!existing) {
       throw new NotFoundException(`Banner '${bannerId}' not found.`);
     }
-    if (vendor && existing.vendorId !== vendor.id) {
+    if (existing.vendorId !== vendor.id) {
       throw new ForbiddenException('Banner does not belong to your store.');
     }
 
@@ -929,5 +1067,161 @@ export class VendorService {
     }
 
     return { success: true, message: 'Banner deleted.' };
+  }
+
+  // --- Vendor-Scoped Reviews ---
+
+  async getReviews(
+    userId: string,
+    role: string,
+    query?: { search?: string; rating?: string },
+  ) {
+    this.ensureDbConnected();
+    const vendor = await this.resolveVendor(userId, role);
+
+    const where: any = {
+      product: {
+        vendorId: vendor.id,
+        fulfillmentType: 'VENDOR',
+      },
+      status: { not: 'REMOVED' },
+    };
+
+    if (query?.rating && query.rating !== 'ALL') {
+      const num = Number(query.rating);
+      if (Number.isFinite(num) && num >= 1 && num <= 5) {
+        where.rating = num;
+      }
+    }
+
+    if (query?.search?.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { comment: { contains: q, mode: 'insensitive' } },
+        { user: { name: { contains: q, mode: 'insensitive' } } },
+        { product: { title: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
+
+    const [rows, allVendorReviews] = await Promise.all([
+      this.prisma.review.findMany({
+        where,
+        include: {
+          user: { select: { id: true, name: true } },
+          product: { select: { id: true, title: true, image: true } },
+          order: { select: { id: true, orderNumber: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.review.findMany({
+        where: {
+          product: { vendorId: vendor.id, fulfillmentType: 'VENDOR' },
+          status: { not: 'REMOVED' },
+        },
+        select: { rating: true },
+      }),
+    ]);
+
+    const totalAll = allVendorReviews.length;
+    const sumAll = allVendorReviews.reduce((acc, r) => acc + r.rating, 0);
+    const averageRating = totalAll > 0 ? Math.round((sumAll / totalAll) * 10) / 10 : 0;
+
+    return {
+      vendorId: vendor.id,
+      storeName: vendor.storeName,
+      metrics: {
+        total: totalAll,
+        averageRating,
+        fiveStarCount: allVendorReviews.filter((r) => r.rating === 5).length,
+        fourStarCount: allVendorReviews.filter((r) => r.rating === 4).length,
+        threeStarCount: allVendorReviews.filter((r) => r.rating === 3).length,
+        lowStarCount: allVendorReviews.filter((r) => r.rating <= 2).length,
+      },
+      reviews: rows.map((r) => ({
+        id: r.id,
+        customerName: r.user?.name || 'Verified Customer',
+        productId: r.productId,
+        productName: r.product?.title || 'Boutique Item',
+        productImage: r.product?.image || null,
+        orderNumber: r.order?.orderNumber || '',
+        rating: r.rating,
+        comment: r.comment,
+        status: r.status,
+        verified: Boolean(r.orderId),
+        date: r.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  // --- Vendor-Scoped Reports & Settlements ---
+
+  async getReports(userId: string, role: string) {
+    this.ensureDbConnected();
+    const vendor = await this.resolveVendor(userId, role);
+
+    const [finance, orders] = await Promise.all([
+      this.getFinanceOverview(userId),
+      this.prisma.order.findMany({
+        where: { vendorId: vendor.id, fulfillmentType: 'VENDOR' },
+        select: {
+          id: true,
+          orderNumber: true,
+          status: true,
+          grandTotal: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
+
+    const deliveredOrders = orders.filter((o) => o.status === 'DELIVERED');
+    const cancelledOrders = orders.filter((o) => o.status === 'CANCELLED' || o.status === 'FAILED');
+    const returnedOrders = orders.filter((o) => o.status === 'RETURNED' || o.status === 'RETURNING');
+
+    return {
+      ...finance,
+      orderSummary: {
+        totalOrders: orders.length,
+        deliveredCount: deliveredOrders.length,
+        cancelledCount: cancelledOrders.length,
+        returnedCount: returnedOrders.length,
+        deliveredGmv:
+          Math.round(
+            deliveredOrders.reduce((sum, o) => sum + Number(o.grandTotal || 0), 0) * 100,
+          ) / 100,
+      },
+      recentOrders: orders.slice(0, 20).map((o) => ({
+        id: o.id,
+        orderNumber: o.orderNumber,
+        status: o.status,
+        totalAmount: Number(o.grandTotal || 0),
+        createdAt: o.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  async exportReportsCsv(userId: string, role: string) {
+    const report = await this.getReports(userId, role);
+    const headers = ['Date', 'Type', 'Order ID', 'Description', 'Amount (INR)'];
+    const escapeCell = (val: unknown) => {
+      const s = String(val ?? '');
+      return `"${s.replace(/"/g, '""')}"`;
+    };
+    const rows = (report.recentTransactions || []).map((tx: any) =>
+      [
+        escapeCell(tx.createdAt),
+        escapeCell(tx.entryType),
+        escapeCell(tx.orderId || ''),
+        escapeCell(tx.description || ''),
+        escapeCell(tx.amount),
+      ].join(','),
+    );
+    const csv = [headers.join(','), ...rows].join('\n');
+    return {
+      vendorId: report.vendorId,
+      storeName: report.storeName,
+      filename: `${report.storeName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-settlements.csv`,
+      csv,
+    };
   }
 }

@@ -18,6 +18,17 @@ import { FirebaseAuthGuard } from '../../common/guards/auth.guard';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { UpdateUserDto } from '../users/dto/update-user.dto';
 
+import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { Trim } from '../../common/validation/validation.constants';
+
+export class LogoutDto {
+  @IsOptional()
+  @Trim()
+  @IsString()
+  @MaxLength(512)
+  fcmToken?: string;
+}
+
 @Controller('api/v1/auth')
 @UseGuards(RateLimitGuard)
 export class AuthController {
@@ -71,7 +82,7 @@ export class AuthController {
   @UseGuards(FirebaseAuthGuard)
   async logout(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body?: { fcmToken?: string },
+    @Body() body?: LogoutDto,
   ) {
     return this.authService.logout(user.id, body?.fcmToken);
   }

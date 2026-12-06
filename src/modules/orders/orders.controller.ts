@@ -27,6 +27,41 @@ import { RateLimitGuard } from '../../common/guards/rate-limit.guard';
 import { RateLimit } from '../../common/decorators/rate-limit.decorator';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 
+import { IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
+import { Trim, VALIDATION_LIMITS } from '../../common/validation/validation.constants';
+
+export class VerifyOrderPaymentDto {
+  @IsOptional()
+  @Trim()
+  @IsString()
+  @MaxLength(VALIDATION_LIMITS.ID_MAX)
+  orderId?: string;
+
+  @IsOptional()
+  @Trim()
+  @IsString()
+  @MaxLength(VALIDATION_LIMITS.ID_MAX)
+  checkoutGroupId?: string;
+
+  @Trim()
+  @IsNotEmpty({ message: 'paymentId is required' })
+  @IsString()
+  @MaxLength(VALIDATION_LIMITS.ID_MAX)
+  paymentId: string;
+
+  @Trim()
+  @IsNotEmpty({ message: 'signature is required' })
+  @IsString()
+  @MaxLength(512)
+  signature: string;
+
+  @IsOptional()
+  @Trim()
+  @IsString()
+  @MaxLength(VALIDATION_LIMITS.ID_MAX)
+  razorpayOrderId?: string;
+}
+
 @Controller('api/v1/orders')
 @UseGuards(FirebaseAuthGuard, RolesGuard, RateLimitGuard)
 export class OrdersController {
@@ -50,14 +85,7 @@ export class OrdersController {
   @RateLimit({ points: 20, duration: 60 })
   async verifyPayment(
     @CurrentUser() user: AuthenticatedUser,
-    @Body()
-    body: {
-      orderId?: string;
-      checkoutGroupId?: string;
-      paymentId: string;
-      signature: string;
-      razorpayOrderId?: string;
-    },
+    @Body() body: VerifyOrderPaymentDto,
   ) {
     return this.ordersService.verifyPayment(
       body.orderId || body.checkoutGroupId || '',

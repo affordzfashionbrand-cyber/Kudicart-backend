@@ -63,6 +63,83 @@ export class HomeContentService implements OnModuleInit {
   // =========================================================================
   // PUBLIC LAYOUT AGGREGATOR (<50ms cached, <80ms uncached)
   // =========================================================================
+  private readonly defaultPlacementSettings = {
+    HERO_CAROUSEL: {
+      label: 'Home Hero Carousel',
+      customerVisible: true,
+      vendorAllowed: true,
+    },
+    EDITORIAL_STRIP: {
+      label: 'Editorial Strip',
+      customerVisible: true,
+      vendorAllowed: true,
+    },
+    MODERN_REDEFINED: {
+      label: 'Modern Redefined',
+      customerVisible: true,
+      vendorAllowed: false,
+    },
+  };
+
+  async getBannerPlacementSettings() {
+    try {
+      const row = await this.prisma.workspaceSetting.findUnique({
+        where: { key: 'bannerPlacementConfig' },
+      });
+      const stored =
+        row?.value && typeof row.value === 'object'
+          ? (row.value as Record<string, any>)
+          : {};
+      return {
+        HERO_CAROUSEL: { ...this.defaultPlacementSettings.HERO_CAROUSEL, ...(stored.HERO_CAROUSEL || {}) },
+        EDITORIAL_STRIP: { ...this.defaultPlacementSettings.EDITORIAL_STRIP, ...(stored.EDITORIAL_STRIP || {}) },
+        MODERN_REDEFINED: { ...this.defaultPlacementSettings.MODERN_REDEFINED, ...(stored.MODERN_REDEFINED || {}) },
+      };
+    } catch {
+      return { ...this.defaultPlacementSettings };
+    }
+  }
+
+  async updateBannerPlacementSettings(
+    body: Record<string, { customerVisible?: boolean; vendorAllowed?: boolean }>,
+    actorId?: string,
+    actorName?: string,
+  ) {
+    const current = await this.getBannerPlacementSettings();
+    const next: Record<string, any> = { ...current };
+    for (const key of ['HERO_CAROUSEL', 'EDITORIAL_STRIP', 'MODERN_REDEFINED'] as const) {
+      if (body?.[key]) {
+        next[key] = {
+          ...current[key],
+          ...(typeof body[key].customerVisible === 'boolean'
+            ? { customerVisible: body[key].customerVisible }
+            : {}),
+          ...(typeof body[key].vendorAllowed === 'boolean'
+            ? { vendorAllowed: body[key].vendorAllowed }
+            : {}),
+        };
+      }
+    }
+
+    await this.prisma.workspaceSetting.upsert({
+      where: { key: 'bannerPlacementConfig' },
+      update: { value: next },
+      create: { key: 'bannerPlacementConfig', value: next },
+    });
+
+    await this.prisma.recordAuditEvent({
+      actorId: actorId || 'ADMIN',
+      actorName: actorName || 'Operations Admin',
+      actionType: 'BANNER_PLACEMENT_SETTINGS_UPDATED',
+      entityId: 'bannerPlacementConfig',
+      entityType: 'WorkspaceSetting',
+      summary: 'Updated customer banner placement visibility & vendor eligibility settings',
+    });
+
+    await this.invalidateLayoutCache();
+    return next;
+  }
+
   async getPublicLayout(gender: string = 'All') {
     const normalizedGender = ['Men', 'Women', 'Kids'].includes(gender) ? gender : 'All';
     const cacheKey = `${HOME_CONTENT_CACHE_PREFIX}:${normalizedGender}`;
@@ -89,13 +166,21 @@ export class HomeContentService implements OnModuleInit {
       },
     });
 
-    // 3. Fetch active APPROVED customer banners matching gender
+    // 3. Fetch active APPROVED customer banners matching gender & enabled placements
+    const placementSettings = await this.getBannerPlacementSettings();
+    const visiblePlacements = Object.entries(placementSettings)
+      .filter(([, cfg]) => cfg.customerVisible !== false)
+      .map(([key]) => key);
+
     const now = new Date();
-    const banners = await this.prisma.homeBanner.findMany({
+    const banners = visiblePlacements.length === 0
+      ? []
+      : await this.prisma.homeBanner.findMany({
       where: {
         targetApp: 'CUSTOMER',
         isActive: true,
         status: 'APPROVED',
+        placement: { in: visiblePlacements as any },
         OR: [
           { targetGender: 'All' },
           { targetGender: normalizedGender },

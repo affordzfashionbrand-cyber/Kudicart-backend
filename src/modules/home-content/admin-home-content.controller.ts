@@ -70,6 +70,19 @@ export class AdminHomeContentController {
     return this.homeContentService.reorderBanners(dto, actor?.id, actor?.name);
   }
 
+  @Get('banners/placement-settings')
+  async getBannerPlacementSettings() {
+    return this.homeContentService.getBannerPlacementSettings();
+  }
+
+  @Patch('banners/placement-settings')
+  async updateBannerPlacementSettings(
+    @Body() body: Record<string, { customerVisible?: boolean; vendorAllowed?: boolean }>,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.homeContentService.updateBannerPlacementSettings(body, actor?.id, actor?.name);
+  }
+
   @Get('banners/:id')
   async getBannerById(@Param('id') id: string) {
     return this.homeContentService.getBannerById(id);

@@ -1,4 +1,4 @@
-import { IsBoolean, IsNumber, IsOptional, Min } from 'class-validator';
+import { IsBoolean, IsNumber, IsOptional, Max, Min } from 'class-validator';
 
 export class UpdateCartPreferencesDto {
   @IsOptional()
@@ -8,5 +8,6 @@ export class UpdateCartPreferencesDto {
   @IsOptional()
   @IsNumber()
   @Min(0)
+  @Max(10000)
   donationAmount?: number;
 }

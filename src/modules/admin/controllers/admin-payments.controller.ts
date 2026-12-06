@@ -12,6 +12,7 @@ import {
 import { AdminFinanceService } from '../services/admin-finance.service';
 import { PaymentReconciliationService } from '../../payments/payment-reconciliation.service';
 import { AdminQueryDto } from '../dto/admin-query.dto';
+import { ReconcilePaymentsDto } from '../dto/admin-actions.dto';
 import { FirebaseAuthGuard } from '../../../common/guards/auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
@@ -39,7 +40,7 @@ export class AdminPaymentsController {
   @Post('reconcile')
   @HttpCode(HttpStatus.OK)
   async reconcilePendingPayments(
-    @Body() body?: { pendingThresholdMinutes?: number; expiryThresholdMinutes?: number },
+    @Body() body?: ReconcilePaymentsDto,
   ) {
     return this.reconciler.reconcile(body);
   }

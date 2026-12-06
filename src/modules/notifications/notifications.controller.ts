@@ -32,10 +32,15 @@ export class NotificationsController {
     if (!user?.id) {
       throw new BadRequestException('Authenticated user identity required');
     }
+    const parsedLimit = limit !== undefined ? Number(limit) : undefined;
+    const boundedLimit =
+      parsedLimit !== undefined && Number.isFinite(parsedLimit)
+        ? Math.min(Math.max(Math.floor(parsedLimit), 1), 100)
+        : undefined;
     return this.notificationsService.listForUser(user.id, user.role, {
-      limit: limit ? Number(limit) : undefined,
+      limit: boundedLimit,
       unreadOnly: unreadOnly === 'true',
-      category: category || undefined,
+      category: category?.trim().slice(0, 64) || undefined,
     });
   }
 

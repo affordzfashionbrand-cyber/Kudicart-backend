@@ -3,46 +3,68 @@ import {
   IsString,
   IsOptional,
   IsIn,
+  IsInt,
   IsNumber,
   IsBoolean,
   IsEmail,
   IsDateString,
   IsArray,
+  IsObject,
+  Matches,
+  Max,
+  MaxLength,
   Min,
   MinLength,
 } from 'class-validator';
+import { Trim, VALIDATION_LIMITS, VALIDATION_PATTERNS } from '../../../common/validation/validation.constants';
 
 export class CreateCategoryDto {
+  @Trim()
   @IsNotEmpty({ message: 'Category name is required' })
   @IsString()
+  @MaxLength(100)
   name: string;
 
+  @Trim()
   @IsNotEmpty({ message: 'Category code is required' })
   @IsString()
+  @MaxLength(50)
   code: string;
 
   @IsOptional()
+  @Trim()
   @IsString()
+  @MaxLength(100)
   slug?: string;
 
   @IsOptional()
+  @Trim()
   @IsString()
+  @MaxLength(VALIDATION_LIMITS.DESCRIPTION_MAX)
   description?: string;
 
   @IsOptional()
+  @Trim()
   @IsString()
+  @MaxLength(VALIDATION_LIMITS.ID_MAX)
   parentCategory?: string;
 
   @IsOptional()
+  @Trim()
   @IsString()
+  @MaxLength(VALIDATION_LIMITS.ID_MAX)
   parentId?: string;
 
   @IsOptional()
-  @IsNumber()
+  @IsInt()
+  @Min(1)
+  @Max(3)
   level?: number;
 
   @IsOptional()
+  @Trim()
   @IsString()
+  @MaxLength(VALIDATION_LIMITS.URL_MAX)
   image?: string;
 
   @IsOptional()
@@ -50,7 +72,8 @@ export class CreateCategoryDto {
   status?: 'ACTIVE' | 'INACTIVE' = 'ACTIVE';
 
   @IsOptional()
-  @IsNumber()
+  @IsInt()
+  @Min(0)
   displayOrder?: number = 0;
 }
 
@@ -108,11 +131,15 @@ export class UpdateProductStatusDto {
 
 export class UpdateProductStockDto {
   @IsOptional()
-  @IsNumber()
+  @IsInt()
+  @Min(0)
+  @Max(1000000)
   stockQuantity?: number;
 
   @IsOptional()
-  @IsNumber()
+  @IsInt()
+  @Min(0)
+  @Max(1000000)
   stock?: number;
 
   @IsOptional()
@@ -120,7 +147,9 @@ export class UpdateProductStockDto {
   stockStatus?: 'IN_STOCK' | 'LOW_STOCK' | 'OUT_OF_STOCK';
 
   @IsOptional()
+  @Trim()
   @IsString()
+  @MaxLength(50)
   stockBadge?: string;
 }
 
@@ -140,11 +169,14 @@ export class AdminKycReviewDto {
   status: 'APPROVED' | 'REJECTED';
 
   @IsOptional()
+  @Trim()
   @IsString()
+  @MaxLength(VALIDATION_LIMITS.NOTE_MAX)
   rejectionReason?: string;
 
   @IsOptional()
   @IsArray()
+  @IsString({ each: true })
   rejectedDocuments?: string[];
 }
 
@@ -236,24 +268,32 @@ export class UpdateAdminUserRoleDto {
 }
 
 export class UpdateRolePermissionsDto {
+  @Trim()
   @IsNotEmpty({ message: 'Role ID is required' })
   @IsString()
+  @MaxLength(VALIDATION_LIMITS.ID_MAX)
   roleId: string;
 
   @IsNotEmpty({ message: 'Permissions mapping is required' })
+  @IsObject()
   permissions: Record<string, string[]>;
 }
 
 export class CreateAdminRoleDto {
+  @Trim()
   @IsNotEmpty({ message: 'Role name is required' })
   @IsString()
+  @MaxLength(100)
   name: string;
 
   @IsOptional()
+  @Trim()
   @IsString()
+  @MaxLength(VALIDATION_LIMITS.NOTE_MAX)
   description?: string;
 
   @IsOptional()
+  @IsObject()
   permissions?: Record<string, string[]>;
 }
 
@@ -295,7 +335,9 @@ export class BroadcastNotificationDto {
 
 export class WorkspacePreferencesDto {
   @IsOptional()
-  @IsNumber()
+  @IsInt()
+  @Min(1)
+  @Max(200)
   defaultPageSize?: number;
 
   @IsOptional()
@@ -316,27 +358,38 @@ export class WorkspacePreferencesDto {
 }
 
 export class CreateDarkStoreHubDto {
+  @Trim()
   @IsNotEmpty({ message: 'Hub name is required' })
   @IsString()
+  @MaxLength(120)
   name: string;
 
+  @Trim()
   @IsNotEmpty({ message: 'Locality is required' })
   @IsString()
+  @MaxLength(100)
   locality: string;
 
+  @Trim()
   @IsNotEmpty({ message: 'Address is required' })
   @IsString()
+  @MaxLength(VALIDATION_LIMITS.ADDRESS_MAX)
   address: string;
 
   @IsNumber()
+  @Min(-90)
+  @Max(90)
   lat: number;
 
   @IsNumber()
+  @Min(-180)
+  @Max(180)
   lng: number;
 
   @IsOptional()
-  @IsNumber()
+  @IsInt()
   @Min(1)
+  @Max(1440)
   deliveryMinutes?: number;
 
   @IsOptional()
@@ -346,28 +399,39 @@ export class CreateDarkStoreHubDto {
 
 export class UpdateDarkStoreHubDto {
   @IsOptional()
+  @Trim()
   @IsString()
+  @MaxLength(120)
   name?: string;
 
   @IsOptional()
+  @Trim()
   @IsString()
+  @MaxLength(100)
   locality?: string;
 
   @IsOptional()
+  @Trim()
   @IsString()
+  @MaxLength(VALIDATION_LIMITS.ADDRESS_MAX)
   address?: string;
 
   @IsOptional()
   @IsNumber()
+  @Min(-90)
+  @Max(90)
   lat?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(-180)
+  @Max(180)
   lng?: number;
 
   @IsOptional()
-  @IsNumber()
+  @IsInt()
   @Min(1)
+  @Max(1440)
   deliveryMinutes?: number;
 
   @IsOptional()
@@ -376,8 +440,13 @@ export class UpdateDarkStoreHubDto {
 }
 
 export class CreateCouponDto {
+  @Trim()
   @IsNotEmpty({ message: 'Coupon code is required' })
   @IsString()
+  @MaxLength(50)
+  @Matches(VALIDATION_PATTERNS.COUPON_CODE, {
+    message: 'Coupon code must be 3 to 50 alphanumeric characters, hyphens, or underscores',
+  })
   code: string;
 
   @IsOptional()

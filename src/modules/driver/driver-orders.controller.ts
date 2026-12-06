@@ -55,10 +55,18 @@ export class DriverOrdersController {
     const destLng = Number(destLngRaw);
 
     if (
-      ![originLat, originLng, destLat, destLng].every((v) => Number.isFinite(v))
+      ![originLat, originLng, destLat, destLng].every((v) => Number.isFinite(v)) ||
+      originLat < -90 ||
+      originLat > 90 ||
+      destLat < -90 ||
+      destLat > 90 ||
+      originLng < -180 ||
+      originLng > 180 ||
+      destLng < -180 ||
+      destLng > 180
     ) {
       throw new BadRequestException(
-        'Valid numeric originLat, originLng, destLat, and destLng query parameters are required.',
+        'Valid numeric originLat/destLat (-90..90) and originLng/destLng (-180..180) query parameters are required.',
       );
     }
 

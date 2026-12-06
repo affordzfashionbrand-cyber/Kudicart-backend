@@ -175,6 +175,8 @@ model Vendor {
   address         String?
   phone           String?
   contactPerson   String?
+  gstin           String?
+  registeredLegalName String?
   latitude        Float?
   longitude       Float?
   operatingHub    String?

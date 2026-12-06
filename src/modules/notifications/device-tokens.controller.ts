@@ -10,11 +10,14 @@ import {
 import { FirebaseAuthGuard } from '../../common/guards/auth.guard';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { DeviceTokensService } from './device-tokens.service';
-import { IsString, IsNotEmpty, IsIn, IsOptional } from 'class-validator';
+import { IsString, IsNotEmpty, IsIn, MaxLength } from 'class-validator';
+import { Trim } from '../../common/validation/validation.constants';
 
 export class RegisterDeviceTokenDto {
+  @Trim()
   @IsString()
   @IsNotEmpty()
+  @MaxLength(512)
   token: string;
 
   @IsString()
@@ -23,8 +26,10 @@ export class RegisterDeviceTokenDto {
 }
 
 export class UnregisterDeviceTokenDto {
+  @Trim()
   @IsString()
   @IsNotEmpty()
+  @MaxLength(512)
   token: string;
 }
 

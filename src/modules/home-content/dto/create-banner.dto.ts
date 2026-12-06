@@ -7,7 +7,11 @@ import {
   IsInt,
   IsDateString,
   IsIn,
+  Matches,
+  MaxLength,
+  Min,
 } from 'class-validator';
+import { Trim, VALIDATION_LIMITS } from '../../../common/validation/validation.constants';
 
 export enum BannerPlacementEnum {
   HERO_CAROUSEL = 'HERO_CAROUSEL',
@@ -34,59 +38,84 @@ export class CreateBannerDto {
   @IsOptional()
   placement?: BannerPlacementEnum = BannerPlacementEnum.HERO_CAROUSEL;
 
+  @Trim()
   @IsString()
   @IsOptional()
+  @MaxLength(60)
   tag?: string;
 
+  @Trim()
   @IsString()
   @IsNotEmpty()
+  @MaxLength(150)
   title1: string;
 
+  @Trim()
   @IsString()
   @IsOptional()
+  @MaxLength(150)
   title2?: string;
 
+  @Trim()
   @IsString()
   @IsOptional()
+  @MaxLength(80)
   discountText?: string;
 
+  @Trim()
   @IsString()
   @IsOptional()
+  @MaxLength(VALIDATION_LIMITS.ID_MAX)
   vendorId?: string;
 
-  @IsString()
+  @IsIn(['PENDING', 'APPROVED', 'REJECTED'])
   @IsOptional()
   status?: 'PENDING' | 'APPROVED' | 'REJECTED';
 
+  @Trim()
   @IsString()
   @IsNotEmpty()
+  @MaxLength(VALIDATION_LIMITS.URL_MAX)
+  @Matches(/^(https?:\/\/|\/)/i, { message: 'imageUrl must be a valid HTTP(S) URL or relative path' })
   imageUrl: string;
 
+  @Trim()
   @IsString()
   @IsOptional()
+  @MaxLength(VALIDATION_LIMITS.URL_MAX)
+  @Matches(/^(https?:\/\/|\/)/i, { message: 'mobileImageUrl must be a valid HTTP(S) URL or relative path' })
   mobileImageUrl?: string;
 
+  @Trim()
   @IsString()
   @IsOptional()
+  @MaxLength(32)
   targetGender?: string = 'All';
 
   @IsEnum(DeepLinkActionTypeEnum)
   @IsOptional()
   actionType?: DeepLinkActionTypeEnum = DeepLinkActionTypeEnum.CATEGORY;
 
+  @Trim()
   @IsString()
   @IsOptional()
+  @MaxLength(VALIDATION_LIMITS.URL_MAX)
   actionValue?: string;
 
+  @Trim()
   @IsString()
   @IsOptional()
+  @MaxLength(VALIDATION_LIMITS.ID_MAX)
   categoryId?: string;
 
+  @Trim()
   @IsString()
   @IsOptional()
+  @MaxLength(VALIDATION_LIMITS.ID_MAX)
   productId?: string;
 
   @IsInt()
+  @Min(0)
   @IsOptional()
   displayOrder?: number = 0;
 

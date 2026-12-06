@@ -13,7 +13,7 @@ import {
 } from '@nestjs/common';
 import { AdminVendorsService } from '../services/admin-vendors.service';
 import { AdminQueryDto } from '../dto/admin-query.dto';
-import { VendorReviewActionDto } from '../dto/admin-actions.dto';
+import { ResetVendorPasswordDto, VendorReviewActionDto } from '../dto/admin-actions.dto';
 import { OnboardVendorDto } from '../dto/onboard-vendor.dto';
 import { FirebaseAuthGuard } from '../../../common/guards/auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
@@ -87,10 +87,10 @@ export class AdminVendorsController {
   @HttpCode(HttpStatus.OK)
   async resetVendorPassword(
     @Param('id') id: string,
-    @Body('password') password: string,
+    @Body() dto: ResetVendorPasswordDto,
     @CurrentUser() actor: AuthenticatedUser,
   ) {
-    return this.vendorsService.resetVendorPassword(id, password, actor?.id, actor?.name);
+    return this.vendorsService.resetVendorPassword(id, dto.password, actor?.id, actor?.name);
   }
 }
 
