@@ -243,9 +243,8 @@ export class AdminOrdersService {
       actorRole: Role.ADMIN,
       actorId: actorId || null,
       actorName: actorName || 'Operations Admin',
-      note: 'Admin accepted order; automatic delivery partner assignment triggered',
+      note: 'Admin accepted order; awaiting manual delivery partner assignment',
       auditAction: 'ADMIN_ORDER_ACCEPTED',
-      triggerAutoAssignment: true,
     });
     return {
       success: true,
@@ -272,7 +271,7 @@ export class AdminOrdersService {
 
   async readyForPickup(orderId: string, actorId?: string, actorName?: string) {
     this.ensureDbConnected();
-    let updated = await this.orderTransition.executeTransition({
+    const updated = await this.orderTransition.executeTransition({
       orderId,
       nextStatus: 'READY_FOR_PICKUP',
       actorRole: Role.ADMIN,
@@ -281,24 +280,6 @@ export class AdminOrdersService {
       note: 'Order packed and ready for delivery partner pickup',
       auditAction: 'ADMIN_ORDER_READY_FOR_PICKUP',
     });
-
-    if (
-      updated &&
-      this.deliveryAssignment &&
-      updated.deliveryAssignmentStatus !== 'ASSIGNED' &&
-      updated.deliveryAssignmentStatus !== 'ACCEPTED_BY_DELIVERY_PARTNER'
-    ) {
-      const retry = await this.deliveryAssignment
-        .retryOrderAssignment(updated.id, {
-          actorId: actorId || null,
-          actorRole: Role.ADMIN,
-          actorName: actorName || 'Operations Admin',
-        })
-        .catch(() => null);
-      if (retry?.order) {
-        updated = retry.order;
-      }
-    }
 
     return {
       success: true,
@@ -334,21 +315,10 @@ export class AdminOrdersService {
     };
   }
 
-  async retryAssignment(orderId: string, actorId?: string, actorName?: string) {
-    this.ensureDbConnected();
-    if (!this.deliveryAssignment) {
-      throw new ServiceUnavailableException('Delivery assignment service unavailable.');
-    }
-    const res = await this.deliveryAssignment.retryOrderAssignment(orderId, {
-      actorId: actorId || null,
-      actorRole: Role.ADMIN,
-      actorName: actorName || 'Operations Admin',
-    });
-    return {
-      success: res.assignRes.assigned,
-      assignmentResult: res.assignRes,
-      order: this.mapOrderToAdmin(res.order),
-    };
+  async retryAssignment(_orderId: string, _actorId?: string, _actorName?: string) {
+    throw new BadRequestException(
+      'Automatic delivery partner dispatch is disabled (D-006/DCR-008). Please assign a delivery partner manually.',
+    );
   }
 
   async reconcileReturn(

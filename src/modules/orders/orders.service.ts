@@ -1842,7 +1842,6 @@ export class OrdersService {
       actorId,
       note,
       expectedVersion,
-      triggerAutoAssignment: nextStatus === 'ACCEPTED',
     });
 
     return this.formatOrderResponse(updated, actorRole, actorId);
@@ -2118,9 +2117,8 @@ export class OrdersService {
       nextStatus: 'ACCEPTED',
       actorRole,
       actorId,
-      note: 'Order accepted; automatic delivery partner assignment triggered',
+      note: 'Order accepted; awaiting manual delivery partner assignment',
       auditAction: 'VENDOR_ORDER_ACCEPTED',
-      triggerAutoAssignment: true,
     });
     return this.formatOrderResponse(updated, actorRole, actorId);
   }

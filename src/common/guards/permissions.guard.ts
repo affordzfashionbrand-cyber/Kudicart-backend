@@ -36,13 +36,12 @@ export class PermissionsGuard implements CanActivate {
       throw new ForbiddenException('Authenticated user context missing');
     }
 
-    if (user.role !== Role.ADMIN && user.role !== Role.VENDOR) {
+    if (user.role !== Role.ADMIN) {
       throw new ForbiddenException('Access denied for non-administrative account');
     }
 
-    // In unit tests without Prisma injected, or explicit Super Admin claim fallback
     if (!this.prisma || !this.prisma.isConnectedToDb) {
-      return true;
+      throw new ForbiddenException('Permission validation unavailable without active database connection');
     }
 
     const dbUser = await this.prisma.user.findUnique({
@@ -60,9 +59,8 @@ export class PermissionsGuard implements CanActivate {
       throw new ForbiddenException('User record not found for permission validation');
     }
 
-    // Unassigned legacy ADMIN defaults to full access until bound to a scoped role
     if (!dbUser.adminRole) {
-      if (user.adminRole && user.adminRole !== 'Super Admin' && user.adminRole !== 'Central Admin') {
+      if (user.adminRole) {
         const matchedRole = await this.prisma.adminRole.findFirst({
           where: { name: user.adminRole },
           include: { permissions: true },
@@ -71,7 +69,7 @@ export class PermissionsGuard implements CanActivate {
           return this.assertModuleAction(matchedRole, required);
         }
       }
-      return true;
+      throw new ForbiddenException('Administrative role assignment is required for permission validation.');
     }
 
     return this.assertModuleAction(dbUser.adminRole, required);

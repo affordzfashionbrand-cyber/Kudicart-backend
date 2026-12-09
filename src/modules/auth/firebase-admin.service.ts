@@ -45,8 +45,7 @@ export class FirebaseAdminService implements OnModuleInit {
     return (
       process.env.FIREBASE_WEB_API_KEY ||
       process.env.VITE_FIREBASE_API_KEY ||
-      process.env.NEXT_PUBLIC_FIREBASE_API_KEY ||
-      'AIzaSyDNrOgdNcWwL4RxN9f-3Ktp7e73rSlOifc'
+      process.env.NEXT_PUBLIC_FIREBASE_API_KEY
     );
   }
 

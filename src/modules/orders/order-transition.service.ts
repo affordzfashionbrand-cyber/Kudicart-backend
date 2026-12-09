@@ -45,7 +45,6 @@ export interface TransitionOrderInput {
   extraOrderUpdate?: Record<string, any>;
   netKeptSubtotalForLedger?: number;
   extraOutboxEvents?: OutboxDispatchInput[];
-  triggerAutoAssignment?: boolean;
 }
 
 @Injectable()
@@ -252,24 +251,6 @@ export class OrderTransitionService {
         });
       }
 
-      // Trigger automatic delivery partner assignment when accepting an order inside the same atomic transaction
-      let autoAssignResult: AutoAssignResult | null = null;
-      if (input.triggerAutoAssignment && this.deliveryAssignment) {
-        autoAssignResult = await this.deliveryAssignment.assignOrderInTransaction(
-          tx,
-          {
-            ...existing,
-            status: input.nextStatus,
-            version: existing.version + 1,
-          },
-          {
-            actorId: input.actorId,
-            actorRole: String(input.actorRole || 'SYSTEM'),
-            actorName: input.actorName,
-          },
-        );
-      }
-
       // Restore reserved stock when cancelling or failing an order
       if (input.nextStatus === 'CANCELLED' || input.nextStatus === 'FAILED') {
         for (const item of existing.items || []) {
@@ -474,7 +455,6 @@ export class OrderTransitionService {
       }
 
       return {
-        autoAssignResult,
         order: await tx.order.findUnique({
           where: { id: existing.id },
           include: {
@@ -523,20 +503,6 @@ export class OrderTransitionService {
         deliveredAt: ord.deliveredAt?.toISOString?.() || null,
         returnedAt: ord.returnedAt?.toISOString?.() || null,
       });
-
-      if (txResult.autoAssignResult) {
-        this.trackingGateway?.broadcastStatusUpdate(ord.id, ord.status, {
-          eventType: txResult.autoAssignResult.assigned
-            ? 'DELIVERY_ASSIGNMENT_CREATED'
-            : 'DELIVERY_ASSIGNMENT_FAILED',
-          orderNumber: ord.orderNumber,
-          orderType: ord.orderType,
-          deliveryAssignmentStatus: ord.deliveryAssignmentStatus,
-          vendorId: ord.vendorId ?? null,
-          driverId: ord.driverId ?? null,
-          driverProfileId: ord.driverProfileId ?? null,
-        });
-      }
 
       this.outboxService?.dispatchPendingEvents().catch((err) => {
         this.logger.warn(`Post-transition outbox dispatch deferred: ${err?.message}`);
