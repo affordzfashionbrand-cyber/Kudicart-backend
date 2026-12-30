@@ -48,258 +48,24 @@ export class DeliveryAssignmentService {
   }
 
   /**
-   * Attempts automatic FIFO + hub-aware + load-balanced assignment inside an active Prisma transaction.
-   * Uses row-level FOR UPDATE SKIP LOCKED so concurrent order acceptances safely select distinct idle partners.
-   * Never mutates Order.status (keeps OrderProcessingStatus strictly independent from DeliveryAssignmentStatus).
+   * Automatic delivery partner dispatch is disabled per D-006 / DCR-008.
+   * Admin manual assignment (`assignManually`) must be used instead.
    */
   async assignOrderInTransaction(
-    tx: any,
+    _tx: any,
     order: any,
-    actor: AssignmentActor,
-    options?: { isReassignment?: boolean; excludeDriverProfileIds?: string[]; forceReassign?: boolean },
+    _actor: AssignmentActor,
+    _options?: { isReassignment?: boolean; excludeDriverProfileIds?: string[]; forceReassign?: boolean },
   ): Promise<AutoAssignResult> {
-    const currentAssignStatus = order.deliveryAssignmentStatus as DeliveryAssignmentStatus | undefined;
-
-    if (
-      !options?.forceReassign &&
-      order.driverProfileId &&
-      (currentAssignStatus === DeliveryAssignmentStatus.ASSIGNED ||
-        currentAssignStatus === DeliveryAssignmentStatus.ACCEPTED_BY_DELIVERY_PARTNER)
-    ) {
-      return {
-        assigned: true,
-        alreadyAssigned: true,
-        deliveryAssignmentStatus: currentAssignStatus,
-        driverProfileId: order.driverProfileId,
-        driverUserId: order.driverId ?? null,
-        driverName: order.driverProfile?.fullName || order.driver?.name || null,
-        failureReason: null,
-      };
-    }
-
-    const existingDispatch = await tx.dispatchAssignment.findUnique({
-      where: { orderId: order.id },
-    });
-
-    const excludedSet = new Set<string>([
-      ...(Array.isArray(existingDispatch?.rejectedDriverIds)
-        ? existingDispatch.rejectedDriverIds
-        : []),
-      ...(options?.excludeDriverProfileIds || []),
-    ]);
-    const excludedIds = Array.from(excludedSet);
-
-    const targetHubId: string | null =
-      order.items?.[0]?.product?.darkStoreHubId ??
-      order.items?.[0]?.product?.darkStoreHub?.id ??
-      null;
-
-    // Lock the best eligible online KYC-approved driver atomically inside PostgreSQL tx
-    const candidates: Array<{
-      id: string;
-      userId: string;
-      fullName: string;
-      phone: string;
-    }> = await tx.$queryRaw`
-      SELECT dp.id, dp."userId", dp."fullName", dp.phone
-      FROM "DriverProfile" dp
-      INNER JOIN "User" u ON u.id = dp."userId"
-      WHERE dp."kycStatus" = 'APPROVED'
-        AND dp."isOnline" = true
-        AND u.status = 'ACTIVE'
-        AND NOT (dp.id = ANY(${excludedIds}::text[]))
-      ORDER BY
-        (
-          SELECT COUNT(*)
-          FROM "Order" o
-          WHERE o."driverProfileId" = dp.id
-            AND o.status::text NOT IN ('DELIVERED', 'RETURNED', 'CANCELLED', 'FAILED')
-        ) ASC,
-        CASE WHEN ${targetHubId}::text IS NOT NULL AND dp."assignedHubId" = ${targetHubId} THEN 0 ELSE 1 END ASC,
-        dp."availableSince" ASC NULLS LAST,
-        dp."createdAt" ASC
-      LIMIT 1
-      FOR UPDATE OF dp SKIP LOCKED
-    `;
-
-    const now = new Date();
-    const chosen = candidates?.[0];
-
-    if (!chosen) {
-      const pendingOrFailed = options?.isReassignment
-        ? DeliveryAssignmentStatus.REASSIGNMENT_PENDING
-        : DeliveryAssignmentStatus.FAILED;
-      const reason = options?.isReassignment
-        ? 'No eligible alternate delivery partner online for reassignment'
-        : 'No eligible online delivery partner available';
-
-      await tx.order.update({
-        where: { id: order.id },
-        data: {
-          driverId: null,
-          driverProfileId: null,
-          deliveryAssignmentStatus: pendingOrFailed,
-          assignmentFailureReason: reason,
-        },
-      });
-
-      await tx.dispatchAssignment.upsert({
-        where: { orderId: order.id },
-        update: {
-          driverProfileId: null,
-          status: pendingOrFailed,
-          assignmentStatus: pendingOrFailed,
-          assignmentSource: 'AUTO',
-          assignedByActorId: actor.actorId || null,
-          assignedByRole: actor.actorRole || 'SYSTEM',
-          failureReason: reason,
-          rejectedDriverIds: excludedIds,
-          attempts: { increment: 1 },
-        },
-        create: {
-          orderId: order.id,
-          driverProfileId: null,
-          status: pendingOrFailed,
-          assignmentStatus: pendingOrFailed,
-          assignmentSource: 'AUTO',
-          assignedByActorId: actor.actorId || null,
-          assignedByRole: actor.actorRole || 'SYSTEM',
-          failureReason: reason,
-          rejectedDriverIds: excludedIds,
-          attempts: 1,
-        },
-      });
-
-      await tx.auditLog.create({
-        data: {
-          userId: actor.actorId || null,
-          userRole: String(actor.actorRole || 'SYSTEM'),
-          action: 'DELIVERY_ASSIGNMENT_FAILED',
-          entityType: 'Order',
-          entityId: order.id,
-          details: JSON.stringify({
-            orderNumber: order.orderNumber,
-            deliveryAssignmentStatus: pendingOrFailed,
-            reason,
-          }),
-        },
-      });
-
-      await tx.outboxEvent.create({
-        data: {
-          aggregateType: 'DISPATCH',
-          aggregateId: order.id,
-          eventType: QueueJobType.DELIVERY_ASSIGNMENT_FAILED,
-          payload: {
-            orderId: order.id,
-            orderNumber: order.orderNumber,
-            vendorId: order.vendorId ?? null,
-            vendorUserId: order.vendor?.userId ?? null,
-            recipientRole: Role.ADMIN,
-            deliveryAssignmentStatus: pendingOrFailed,
-            reason,
-            title: `Driver Assignment Failed #${order.orderNumber}`,
-            message: `${reason}. Assign manually or wait for an online rider.`,
-          },
-        },
-      });
-
-      return {
-        assigned: false,
-        deliveryAssignmentStatus: pendingOrFailed,
-        driverProfileId: null,
-        driverUserId: null,
-        driverName: null,
-        failureReason: reason,
-      };
-    }
-
-    await tx.order.update({
-      where: { id: order.id },
-      data: {
-        driverId: chosen.userId,
-        driverProfileId: chosen.id,
-        deliveryAssignmentStatus: DeliveryAssignmentStatus.ASSIGNED,
-        assignmentFailureReason: null,
-      },
-    });
-
-    await tx.dispatchAssignment.upsert({
-      where: { orderId: order.id },
-      update: {
-        driverProfileId: chosen.id,
-        status: 'ASSIGNED',
-        assignmentStatus: DeliveryAssignmentStatus.ASSIGNED,
-        assignmentSource: 'AUTO',
-        assignedByActorId: actor.actorId || null,
-        assignedByRole: actor.actorRole || 'SYSTEM',
-        offeredAt: now,
-        acceptedAt: null,
-        rejectedAt: null,
-        rejectionReason: null,
-        failureReason: null,
-        rejectedDriverIds: excludedIds,
-        attempts: { increment: 1 },
-      },
-      create: {
-        orderId: order.id,
-        driverProfileId: chosen.id,
-        status: 'ASSIGNED',
-        assignmentStatus: DeliveryAssignmentStatus.ASSIGNED,
-        assignmentSource: 'AUTO',
-        assignedByActorId: actor.actorId || null,
-        assignedByRole: actor.actorRole || 'SYSTEM',
-        offeredAt: now,
-        rejectedDriverIds: excludedIds,
-        attempts: 1,
-      },
-    });
-
-    await tx.auditLog.create({
-      data: {
-        userId: actor.actorId || null,
-        userRole: String(actor.actorRole || 'SYSTEM'),
-        action: 'DELIVERY_ASSIGNMENT_CREATED',
-        entityType: 'Order',
-        entityId: order.id,
-        details: JSON.stringify({
-          orderNumber: order.orderNumber,
-          driverProfileId: chosen.id,
-          driverUserId: chosen.userId,
-          driverName: chosen.fullName,
-          source: 'AUTO',
-        }),
-      },
-    });
-
-    await tx.outboxEvent.create({
-      data: {
-        aggregateType: 'DISPATCH',
-        aggregateId: order.id,
-        eventType: QueueJobType.DRIVER_ASSIGNMENT_NOTIFICATION,
-        payload: {
-          orderId: order.id,
-          orderNumber: order.orderNumber,
-          userId: chosen.userId,
-          driverUserId: chosen.userId,
-          driverId: chosen.userId,
-          driverProfileId: chosen.id,
-          status: order.status,
-          deliveryAssignmentStatus: DeliveryAssignmentStatus.ASSIGNED,
-          title: `New Delivery Assigned #${order.orderNumber}`,
-          message: `Order #${order.orderNumber} (${order.vendor?.storeName || 'KudiCart Hub'}) assigned to you.`,
-        },
-      },
-    });
-
+    const currentAssignStatus = order?.deliveryAssignmentStatus as DeliveryAssignmentStatus | undefined;
     return {
-      assigned: true,
+      assigned: false,
       alreadyAssigned: false,
-      deliveryAssignmentStatus: DeliveryAssignmentStatus.ASSIGNED,
-      driverProfileId: chosen.id,
-      driverUserId: chosen.userId,
-      driverName: chosen.fullName,
-      failureReason: null,
+      deliveryAssignmentStatus: currentAssignStatus ?? DeliveryAssignmentStatus.NOT_ASSIGNED,
+      driverProfileId: order?.driverProfileId ?? null,
+      driverUserId: order?.driverId ?? null,
+      driverName: null,
+      failureReason: 'Automatic delivery partner dispatch is disabled (D-006/DCR-008); manual admin assignment is required.',
     };
   }
 
@@ -703,7 +469,7 @@ export class DeliveryAssignmentService {
           driverProfileId: null,
           status: 'REJECTED',
           assignmentStatus: DeliveryAssignmentStatus.REJECTED_BY_DELIVERY_PARTNER,
-          assignmentSource: 'AUTO',
+          assignmentSource: 'MANUAL',
           respondedAt: now,
           rejectedAt: now,
           rejectionReason: cleanReason,
@@ -727,22 +493,15 @@ export class DeliveryAssignmentService {
         },
       });
 
-      // Immediately attempt automatic reassignment to the next eligible online partner
-      const reassignResult = await this.assignOrderInTransaction(
-        tx,
-        {
-          ...order,
-          driverId: null,
-          driverProfileId: null,
-          deliveryAssignmentStatus: DeliveryAssignmentStatus.REASSIGNMENT_PENDING,
-        },
-        { actorId: driver.userId, actorRole: Role.DRIVER },
-        {
-          isReassignment: true,
-          excludeDriverProfileIds: nextRejected,
-          forceReassign: true,
-        },
-      );
+      // Per D-006/DCR-008, do not auto-reassign; leave order awaiting manual admin assignment.
+      const reassignResult: AutoAssignResult = {
+        assigned: false,
+        deliveryAssignmentStatus: DeliveryAssignmentStatus.REJECTED_BY_DELIVERY_PARTNER,
+        driverProfileId: null,
+        driverUserId: null,
+        driverName: null,
+        failureReason: 'Rejected by delivery partner; awaiting manual admin assignment (D-006)',
+      };
 
       const refreshed = await tx.order.findUnique({
         where: { id: order.id },
@@ -779,118 +538,18 @@ export class DeliveryAssignmentService {
   }
 
   /**
-   * Retries assignment for accepted/packing/ready orders currently waiting for a delivery partner.
+   * Automatic retry dispatch is disabled per D-006 / DCR-008.
    */
-  async retryOrderAssignment(orderId: string, actor: AssignmentActor) {
-    this.ensureDbConnected();
-    const cleanId = orderId.trim().replace(/^#/, '');
-
-    const result = await this.prisma.$transaction(async (tx) => {
-      const order = await tx.order.findFirst({
-        where: { OR: [{ id: orderId }, { id: cleanId }, { orderNumber: cleanId }] },
-        include: {
-          items: { include: { product: { include: { darkStoreHub: true } } } },
-          vendor: true,
-          dispatchAssignment: true,
-        },
-      });
-
-      if (!order) {
-        throw new NotFoundException(`Order '${orderId}' not found`);
-      }
-
-      if (order.status === 'PLACED' || TERMINAL_ORDER_STATUSES.includes(order.status as any)) {
-        throw new BadRequestException(
-          `Cannot assign delivery partner when order status is '${order.status}'.`,
-        );
-      }
-
-      const assignRes = await this.assignOrderInTransaction(tx, order, actor, {
-        isReassignment:
-          order.deliveryAssignmentStatus === DeliveryAssignmentStatus.REASSIGNMENT_PENDING ||
-          order.deliveryAssignmentStatus === DeliveryAssignmentStatus.REJECTED_BY_DELIVERY_PARTNER,
-      });
-
-      const refreshed = await tx.order.findUnique({
-        where: { id: order.id },
-        include: {
-          items: true,
-          vendor: true,
-          driver: true,
-          driverProfile: true,
-          address: true,
-          tryAndBuySession: true,
-          dispatchAssignment: true,
-          history: { orderBy: { createdAt: 'asc' } },
-          customer: { select: { id: true, name: true, phone: true, email: true } },
-          checkoutGroup: true,
-        },
-      });
-
-      return { assignRes, order: refreshed };
-    });
-
-    if (result.order) {
-      this.trackingGateway?.broadcastStatusUpdate(
-        result.order.id,
-        result.order.status,
-        {
-          eventType: result.assignRes.assigned
-            ? 'DELIVERY_ASSIGNMENT_CREATED'
-            : 'DELIVERY_ASSIGNMENT_FAILED',
-          orderNumber: result.order.orderNumber,
-          deliveryAssignmentStatus: result.order.deliveryAssignmentStatus,
-          driverId: result.order.driverId,
-          driverProfileId: result.order.driverProfileId,
-        },
-      );
-      this.outboxService?.dispatchPendingEvents().catch(() => undefined);
-    }
-
-    return result;
+  async retryOrderAssignment(_orderId: string, _actor: AssignmentActor): Promise<{ assignRes: AutoAssignResult; order: any }> {
+    throw new BadRequestException(
+      'Automatic delivery partner dispatch is disabled (D-006/DCR-008). Please use manual admin assignment.',
+    );
   }
 
   /**
-   * Automatically dispatches pending/failed/reassignment-pending orders when a driver goes online or frees up.
+   * Automatic pending dispatch is disabled per D-006 / DCR-008.
    */
-  async retryPendingAssignments(limit = 10): Promise<number> {
-    if (!this.prisma.isConnectedToDb) return 0;
-
-    const pendingOrders = await this.prisma.order.findMany({
-      where: {
-        status: {
-          in: ['ACCEPTED', 'PACKING', 'PREPARING', 'READY_FOR_PICKUP'] as any[],
-        },
-        deliveryAssignmentStatus: {
-          in: [
-            DeliveryAssignmentStatus.NOT_ASSIGNED,
-            DeliveryAssignmentStatus.ASSIGNMENT_PENDING,
-            DeliveryAssignmentStatus.REASSIGNMENT_PENDING,
-            DeliveryAssignmentStatus.FAILED,
-          ],
-        },
-      },
-      orderBy: { createdAt: 'asc' },
-      take: limit,
-      select: { id: true },
-    });
-
-    let assignedCount = 0;
-    for (const row of pendingOrders) {
-      try {
-        const res = await this.retryOrderAssignment(row.id, {
-          actorId: null,
-          actorRole: 'SYSTEM',
-          actorName: 'Auto Dispatch Worker',
-        });
-        if (res.assignRes.assigned && !res.assignRes.alreadyAssigned) {
-          assignedCount += 1;
-        }
-      } catch (err: any) {
-        this.logger.warn(`Auto-dispatch retry skipped for ${row.id}: ${err?.message}`);
-      }
-    }
-
-    return assignedCount;
+  async retryPendingAssignments(_limit = 10): Promise<number> {
+    return 0;
   }
 }

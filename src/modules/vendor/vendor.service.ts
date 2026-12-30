@@ -332,9 +332,8 @@ export class VendorService {
       nextStatus: 'ACCEPTED',
       actorRole: role === Role.ADMIN ? Role.ADMIN : Role.VENDOR,
       actorId: userId,
-      note: 'Order accepted; delivery partner assignment triggered',
+      note: 'Order accepted; awaiting manual delivery partner assignment',
       auditAction: 'VENDOR_ORDER_ACCEPTED',
-      triggerAutoAssignment: true,
     });
     return this.ordersService.formatOrderResponse(updated, role, userId);
   }
@@ -354,7 +353,7 @@ export class VendorService {
 
   async readyForPickup(userId: string, role: string, orderId: string) {
     const order = await this.getAuthorizedOrder(userId, role, orderId);
-    let updated = await this.orderTransition.executeTransition({
+    const updated = await this.orderTransition.executeTransition({
       orderId: order.id,
       nextStatus: 'READY_FOR_PICKUP',
       actorRole: role === Role.ADMIN ? Role.ADMIN : Role.VENDOR,
@@ -362,23 +361,6 @@ export class VendorService {
       note: 'Packed and ready for pickup by delivery partner',
       auditAction: 'VENDOR_ORDER_READY_FOR_PICKUP',
     });
-
-    if (
-      updated &&
-      this.deliveryAssignment &&
-      updated.deliveryAssignmentStatus !== 'ASSIGNED' &&
-      updated.deliveryAssignmentStatus !== 'ACCEPTED_BY_DELIVERY_PARTNER'
-    ) {
-      const retry = await this.deliveryAssignment
-        .retryOrderAssignment(updated.id, {
-          actorId: userId,
-          actorRole: role === Role.ADMIN ? Role.ADMIN : Role.VENDOR,
-        })
-        .catch(() => null);
-      if (retry?.order) {
-        updated = retry.order;
-      }
-    }
 
     return this.ordersService.formatOrderResponse(updated, role, userId);
   }

@@ -22,6 +22,26 @@ async function bootstrap() {
 
   const app = await NestFactory.create(AppModule, { rawBody: true });
 
+  // Harden HTTP response headers (helmet-equivalent baseline without extra runtime dependency)
+  const httpAdapter = app.getHttpAdapter();
+  const expressInstance = httpAdapter?.getInstance?.();
+  if (expressInstance?.disable) {
+    expressInstance.disable('x-powered-by');
+  }
+  app.use((_req: any, res: any, next: () => void) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('X-XSS-Protection', '0');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+    if (isProduction) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
   // Explicit permitted browser origins (Admin, Vendor web applications)
   const defaultDevOrigins = [
     'http://localhost:3000',

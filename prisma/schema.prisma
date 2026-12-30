@@ -660,7 +660,7 @@ model DispatchAssignment {
   driverProfile      DriverProfile?           @relation(fields: [driverProfileId], references: [id], onDelete: SetNull)
   status             String                   @default("PENDING") // Legacy compatibility mirror
   assignmentStatus   DeliveryAssignmentStatus @default(NOT_ASSIGNED)
-  assignmentSource   String                   @default("AUTO") // AUTO | MANUAL
+  assignmentSource   String                   @default("MANUAL") // MANUAL | AUTO (legacy)
   assignedByActorId  String?
   assignedByRole     String?
   offeredAt          DateTime?

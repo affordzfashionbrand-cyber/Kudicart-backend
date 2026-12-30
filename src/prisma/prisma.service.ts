@@ -41,10 +41,17 @@ function sanitizeAuditPayload(data?: Record<string, any>): Record<string, any> |
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PrismaService.name);
   public isConnectedToDb = false;
+  private reconnectTimer: NodeJS.Timeout | null = null;
 
   async onModuleInit() {
     const isProduction =
       process.env.APP_ENV === 'production' || process.env.NODE_ENV === 'production';
+    const isTest = process.env.NODE_ENV === 'test';
+
+    if (isTest && process.env.SKIP_DB_IN_TESTS === 'true') {
+      this.logger.warn('PrismaService: SKIP_DB_IN_TESTS=true; skipping PostgreSQL connection.');
+      return;
+    }
 
     if (process.env.DATABASE_URL) {
       try {
@@ -60,15 +67,18 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
         this.logger.warn(
           `PrismaService: PostgreSQL connection failed (${err.message}) in development/test mode. Scheduling retry...`,
         );
-        setTimeout(async () => {
-          try {
-            await this.$connect();
-            this.isConnectedToDb = true;
-            this.logger.log('PrismaService: Successfully reconnected to PostgreSQL database on retry.');
-          } catch (retryErr: any) {
-            this.logger.warn(`PrismaService: Reconnect retry failed: ${retryErr.message}`);
-          }
-        }, 5000);
+        if (!isTest) {
+          this.reconnectTimer = setTimeout(async () => {
+            try {
+              await this.$connect();
+              this.isConnectedToDb = true;
+              this.logger.log('PrismaService: Successfully reconnected to PostgreSQL database on retry.');
+            } catch (retryErr: any) {
+              this.logger.warn(`PrismaService: Reconnect retry failed: ${retryErr.message}`);
+            }
+          }, 5000);
+          this.reconnectTimer.unref?.();
+        }
       }
     } else {
       if (isProduction) {
@@ -81,6 +91,10 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   async onModuleDestroy() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.isConnectedToDb) {
       await this.$disconnect();
     }
