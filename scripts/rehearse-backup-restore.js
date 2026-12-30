@@ -15,7 +15,7 @@ const PORT = '5433';
 const USER = 'postgres';
 
 async function runRehearsal() {
-  console.log('=== KUDICART PRODUCTION REHEARSAL: BACKUP & RESTORE ===');
+  console.log('=== AFFORDZ PRODUCTION REHEARSAL: BACKUP & RESTORE ===');
   
   // 1. Initial State Check on Source Database
   const sourcePrisma = new PrismaClient({

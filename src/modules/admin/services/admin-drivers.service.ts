@@ -547,7 +547,7 @@ export class AdminDriversService {
 
     const deliveries = orders.map((order) => {
       const pickupLocation =
-        order.vendor?.address || order.vendor?.storeName || 'KudiCart Central Hub';
+        order.vendor?.address || order.vendor?.storeName || 'Affordz Central Hub';
 
       let dropLocation = 'Customer Destination';
       if (order.deliveryAddress) {
@@ -655,7 +655,7 @@ export class AdminDriversService {
     }
 
     const pickupLocation =
-      order.vendor?.address || order.vendor?.storeName || 'KudiCart Central Hub';
+      order.vendor?.address || order.vendor?.storeName || 'Affordz Central Hub';
     let dropLocation = 'Customer Destination';
     if (order.deliveryAddress) {
       if (typeof order.deliveryAddress === 'string') {

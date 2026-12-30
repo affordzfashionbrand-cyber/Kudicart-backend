@@ -1,5 +1,5 @@
 # ==========================================
-# KudiCart Backend Multi-Stage Production Dockerfile
+# Affordz Backend Multi-Stage Production Dockerfile
 # Satisfies Go-Live Checklist Item 1, 4 & AWS App Runner / Beanstalk (D-024)
 # ==========================================
 

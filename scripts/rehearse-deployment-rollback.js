@@ -49,7 +49,7 @@ function checkHealth(port) {
 }
 
 async function runRollbackRehearsal() {
-  console.log('=== KUDICART PRODUCTION REHEARSAL: DEPLOYMENT & ROLLBACK ===');
+  console.log('=== AFFORDZ PRODUCTION REHEARSAL: DEPLOYMENT & ROLLBACK ===');
 
   if (!fs.existsSync(DIST_DIR)) {
     console.log('1. Building production baseline (v1.0.0)...');

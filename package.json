@@ -1,8 +1,8 @@
 {
   "name": "kudicart-backend",
   "version": "1.0.0",
-  "description": "KudiCart Core Backend REST API Engine",
-  "author": "KudiCart Engineering Team",
+  "description": "Affordz Core Backend REST API Engine",
+  "author": "Affordz Engineering Team",
   "private": true,
   "license": "UNLICENSED",
   "engines": {

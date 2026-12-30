@@ -348,7 +348,7 @@ export class DriverEarningsService {
         id: 'daily-bonus',
         title: 'Daily Delivery Bonus',
         description: `Complete up to ${dailyMilestones[dailyMilestones.length - 1].orders} deliveries today to earn up to ₹${dailyMilestones[dailyMilestones.length - 1].bonus} extra.`,
-        eligibility: 'All active KudiCart delivery partners with approved KYC.',
+        eligibility: 'All active Affordz delivery partners with approved KYC.',
         startsAt: todayStart.toISOString(),
         endsAt: todayEnd.toISOString(),
         periodLabel: 'Today (00:00 – 23:59)',

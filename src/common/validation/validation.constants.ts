@@ -1,7 +1,7 @@
 import { Transform } from 'class-transformer';
 
 /**
- * Shared validation regex patterns and length limits across Kudicart-backend DTOs.
+ * Shared validation regex patterns and length limits across Affordz backend DTOs.
  */
 export const VALIDATION_PATTERNS = {
   /** Indian 10-digit mobile number with optional +91 / 91 / 0 prefix */

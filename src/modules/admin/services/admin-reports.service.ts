@@ -455,7 +455,7 @@ export class AdminReportsService {
 
     const dateStamp = new Date().toISOString().split('T')[0];
     return {
-      filename: `kudicart_${report.category.toLowerCase()}_${report.dateRange.toLowerCase()}_${dateStamp}.csv`,
+      filename: `affordz_${report.category.toLowerCase()}_${report.dateRange.toLowerCase()}_${dateStamp}.csv`,
       csv: lines.join('\n'),
     };
   }
