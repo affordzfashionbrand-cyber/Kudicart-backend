@@ -4,7 +4,7 @@
 # ==========================================
 
 # Stage 1: Build & Compile
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 
@@ -27,12 +27,12 @@ RUN npx prisma generate
 RUN npm run build
 
 # Prune devDependencies to keep image lean
-RUN npm prune --production
+RUN npm prune --omit=dev
 
 # ==========================================
 # Stage 2: Minimal Production Runtime
 # ==========================================
-FROM node:20-alpine AS runner
+FROM node:22-alpine AS runner
 
 WORKDIR /app
 
