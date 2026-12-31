@@ -14,6 +14,22 @@ import { buildPhoneLookupCandidates } from '../utils/phone.util';
 import { FirebaseAdminService } from '../../modules/auth/firebase-admin.service';
 import { PrismaService } from '../../prisma/prisma.service';
 
+const AUTH_USER_CACHE_TTL_MS = 30_000;
+const authUserCache = new Map<string, { user: AuthenticatedUser; status: string; expiresAt: number }>();
+
+export function invalidateAuthUserCache(userId?: string): void {
+  if (!userId) {
+    authUserCache.clear();
+    return;
+  }
+  authUserCache.delete(`id:${userId}`);
+  for (const [k, v] of authUserCache.entries()) {
+    if (v.user.id === userId || v.user.firebaseUid === userId) {
+      authUserCache.delete(k);
+    }
+  }
+}
+
 @Injectable()
 export class FirebaseAuthGuard implements CanActivate {
   constructor(
@@ -139,6 +155,17 @@ export class FirebaseAuthGuard implements CanActivate {
         if (!this.prisma.isConnectedToDb) {
           throw new ServiceUnavailableException('PostgreSQL database connection is unavailable.');
         }
+        const canUseCache = process.env.NODE_ENV !== 'test';
+        const fbCacheKey = `fb:${decoded.uid}`;
+        const cached = canUseCache ? authUserCache.get(fbCacheKey) : undefined;
+        if (cached && cached.expiresAt > Date.now()) {
+          if (cached.status !== 'ACTIVE') {
+            throw new ForbiddenException('Account is inactive or suspended');
+          }
+          request.user = { ...cached.user };
+          return true;
+        }
+
         const phoneCandidates = buildPhoneLookupCandidates(decoded.phoneNumber);
         const orClauses: any[] = [{ firebaseUid: decoded.uid }];
         if (decoded.email) {
@@ -150,7 +177,17 @@ export class FirebaseAuthGuard implements CanActivate {
 
         const dbUser = await this.prisma.user.findFirst({
           where: { OR: orClauses },
-          include: { driverProfile: true, vendor: true },
+          select: {
+            id: true,
+            firebaseUid: true,
+            role: true,
+            status: true,
+            name: true,
+            email: true,
+            phone: true,
+            driverProfile: { select: { id: true } },
+            vendor: { select: { id: true } },
+          },
         });
         if (dbUser) {
           if (dbUser.status !== 'ACTIVE') {
@@ -163,6 +200,29 @@ export class FirebaseAuthGuard implements CanActivate {
           phone = dbUser.phone || phone;
           driverId = dbUser.driverProfile?.id;
           vendorId = dbUser.vendor?.id;
+
+          if (canUseCache) {
+            const cachedUser: AuthenticatedUser = {
+              id: userId,
+              firebaseUid: decoded.uid,
+              role,
+              name,
+              email,
+              phone,
+              driverId,
+              vendorId,
+            };
+            authUserCache.set(fbCacheKey, {
+              user: cachedUser,
+              status: dbUser.status,
+              expiresAt: Date.now() + AUTH_USER_CACHE_TTL_MS,
+            });
+            authUserCache.set(`id:${userId}`, {
+              user: cachedUser,
+              status: dbUser.status,
+              expiresAt: Date.now() + AUTH_USER_CACHE_TTL_MS,
+            });
+          }
         }
       }
 
@@ -213,15 +273,58 @@ export class FirebaseAuthGuard implements CanActivate {
         throw new ServiceUnavailableException('PostgreSQL database connection is unavailable.');
       }
 
+      const canUseCache = process.env.NODE_ENV !== 'test';
+      const idCacheKey = `id:${userId}`;
+      const cached = canUseCache ? authUserCache.get(idCacheKey) : undefined;
+      if (cached && cached.expiresAt > Date.now()) {
+        if (cached.status !== 'ACTIVE') {
+          throw new ForbiddenException('User account is not active');
+        }
+        request.user = {
+          ...cached.user,
+          adminRole: claims.adminRole ?? cached.user.adminRole,
+        };
+        return true;
+      }
+
+      const includeRelations =
+        claims.role === Role.DRIVER
+          ? { driverProfile: { select: { id: true } }, vendor: false }
+          : claims.role === Role.VENDOR
+            ? { driverProfile: false, vendor: { select: { id: true } } }
+            : { driverProfile: false, vendor: false };
+
       let userRecord = await this.prisma.user.findUnique({
         where: { id: userId },
-        include: { driverProfile: true, vendor: true },
-      });
+        select: {
+          id: true,
+          firebaseUid: true,
+          role: true,
+          status: true,
+          name: true,
+          email: true,
+          phone: true,
+          ...(includeRelations.driverProfile
+            ? { driverProfile: { select: { id: true } } }
+            : {}),
+          ...(includeRelations.vendor ? { vendor: { select: { id: true } } } : {}),
+        },
+      }) as any;
 
       if (!userRecord && email) {
         userRecord = await this.prisma.user.findUnique({
           where: { email: email.toLowerCase() },
-          include: { driverProfile: true, vendor: true },
+          select: {
+            id: true,
+            firebaseUid: true,
+            role: true,
+            status: true,
+            name: true,
+            email: true,
+            phone: true,
+            driverProfile: { select: { id: true } },
+            vendor: { select: { id: true } },
+          },
         });
       }
 
@@ -250,6 +353,14 @@ export class FirebaseAuthGuard implements CanActivate {
             : claims.vendorId,
         adminRole: claims.adminRole,
       };
+
+      if (canUseCache) {
+        authUserCache.set(idCacheKey, {
+          user: resolvedUser,
+          status: userRecord.status,
+          expiresAt: Date.now() + AUTH_USER_CACHE_TTL_MS,
+        });
+      }
     }
 
     request.user = resolvedUser;

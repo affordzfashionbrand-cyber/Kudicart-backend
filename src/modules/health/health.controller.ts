@@ -6,6 +6,8 @@ import { QueueService } from '../queue/queue.service';
 @Controller()
 export class HealthController {
   private readonly startTime = Date.now();
+  private lastDbProbe: { dbStatus: string; latencyMs: number; checkedAt: number } | null = null;
+  private inFlightDbProbe: Promise<{ dbStatus: string; latencyMs: number }> | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -39,18 +41,35 @@ export class HealthController {
     let dbStatus = 'CONNECTED';
     let latencyMs = 0;
 
-    const startCheck = Date.now();
-    try {
-      if (this.prisma.isConnectedToDb) {
-        await (this.prisma as any).$queryRaw`SELECT 1`;
-        latencyMs = Date.now() - startCheck;
-      } else {
-        dbStatus = 'DISCONNECTED';
-        latencyMs = Date.now() - startCheck;
+    const now = Date.now();
+    if (
+      process.env.NODE_ENV !== 'test' &&
+      this.lastDbProbe &&
+      now - this.lastDbProbe.checkedAt < 5000
+    ) {
+      dbStatus = this.lastDbProbe.dbStatus;
+      latencyMs = this.lastDbProbe.latencyMs;
+    } else {
+      if (!this.inFlightDbProbe) {
+        this.inFlightDbProbe = (async () => {
+          const startCheck = Date.now();
+          try {
+            if (this.prisma.isConnectedToDb) {
+              await (this.prisma as any).$queryRaw`SELECT 1`;
+              return { dbStatus: 'CONNECTED', latencyMs: Date.now() - startCheck };
+            }
+            return { dbStatus: 'DISCONNECTED', latencyMs: Date.now() - startCheck };
+          } catch {
+            return { dbStatus: 'DEGRADED', latencyMs: Date.now() - startCheck };
+          }
+        })().finally(() => {
+          this.inFlightDbProbe = null;
+        });
       }
-    } catch {
-      dbStatus = 'DEGRADED';
-      latencyMs = Date.now() - startCheck;
+      const probe = await this.inFlightDbProbe;
+      dbStatus = probe.dbStatus;
+      latencyMs = probe.latencyMs;
+      this.lastDbProbe = { dbStatus, latencyMs, checkedAt: Date.now() };
     }
 
     const isHealthy = dbStatus === 'CONNECTED';

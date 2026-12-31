@@ -226,10 +226,19 @@ export class SupportService {
 
   async getTickets(userId: string) {
     this.ensureDbConnected();
-    const canonicalUserId = await this.resolveCanonicalUserId(userId);
+    const user = await this.prisma.user.findFirst({
+      where: {
+        OR: [{ id: userId }, { firebaseUid: userId }],
+      },
+      select: { id: true },
+    });
+
+    if (!user) {
+      throw new NotFoundException('Authenticated user profile not found.');
+    }
 
     return this.prisma.supportTicket.findMany({
-      where: { userId: canonicalUserId },
+      where: { userId: user.id },
       orderBy: { createdAt: 'desc' },
     });
   }

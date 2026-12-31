@@ -68,25 +68,36 @@ export class CartService {
 
   async getCart(userId: string) {
     this.ensureDbConnected();
-    const canonicalUserId = await this.resolveCanonicalUserId(userId);
-
-    const dbCart = await this.prisma.cart.findUnique({
-      where: { userId: canonicalUserId },
-      include: {
-        items: {
-          include: {
-            product: {
-              include: {
-                vendor: true,
-                darkStoreHub: true,
-                category: true,
-              },
+    const cartInclude = {
+      items: {
+        include: {
+          product: {
+            include: {
+              vendor: { select: { id: true, storeName: true } },
+              darkStoreHub: true,
+              category: { select: { id: true, name: true } },
             },
           },
-          orderBy: { createdAt: 'asc' },
         },
+        orderBy: { createdAt: 'asc' as const },
       },
+    };
+
+    let canonicalUserId = userId;
+    let dbCart = await this.prisma.cart.findUnique({
+      where: { userId: canonicalUserId },
+      include: cartInclude,
     });
+
+    if (!dbCart) {
+      canonicalUserId = await this.resolveCanonicalUserId(userId);
+      if (canonicalUserId !== userId) {
+        dbCart = await this.prisma.cart.findUnique({
+          where: { userId: canonicalUserId },
+          include: cartInclude,
+        });
+      }
+    }
 
     const rawItems = dbCart?.items || [];
     const items = rawItems.map((ci) => {
