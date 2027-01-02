@@ -5,6 +5,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { CatalogService } from '../../catalog/catalog.service';
 import { AdminQueryDto } from '../dto/admin-query.dto';
 import {
   CreateCategoryDto,
@@ -258,6 +259,7 @@ export class AdminCatalogService {
 
       return row;
     });
+    CatalogService.invalidateCache();
 
     const pathParts: string[] = [];
     if (created.parent?.parent?.name) pathParts.push(created.parent.parent.name);
@@ -366,6 +368,7 @@ export class AdminCatalogService {
 
       return row;
     });
+    CatalogService.invalidateCache();
 
     const pathParts: string[] = [];
     if (updated.parent?.parent?.name) pathParts.push(updated.parent.parent.name);
@@ -426,6 +429,7 @@ export class AdminCatalogService {
         code: existing.code,
       });
     });
+    CatalogService.invalidateCache();
 
     return {
       success: true,
@@ -589,6 +593,7 @@ export class AdminCatalogService {
 
       return row;
     });
+    CatalogService.invalidateCache();
 
     return {
       success: true,
@@ -646,6 +651,7 @@ export class AdminCatalogService {
 
       return row;
     });
+    CatalogService.invalidateCache();
 
     return {
       success: true,
@@ -798,7 +804,7 @@ export class AdminCatalogService {
             price: Number(dto.price),
             originalPrice: Number(dto.originalPrice),
             discount,
-            rating: 4.8,
+            rating: 0,
             reviewsCount: 0,
             stockQuantity: productSpecificStock,
             stockBadge: 'DARK STORE STOCK',
@@ -810,7 +816,7 @@ export class AdminCatalogService {
             origin: dto.origin?.trim() || null,
             colors: siblingColors as any,
             specifications: dto.specifications ? (dto.specifications as any) : undefined,
-            certification: dto.certification?.trim() || 'Silk Mark Certified',
+            certification: dto.certification?.trim() || null,
             tags: ['dark-store', 'official-store', 'fast-delivery', colorItem.name.toLowerCase()],
             image: productSpecificImage,
             altText: `${dto.altText.trim()} in ${colorItem.name}`,
@@ -851,6 +857,7 @@ export class AdminCatalogService {
 
       return rows;
     });
+    CatalogService.invalidateCache();
 
     const formattedColorways = createdDbProducts.map((p) => ({
       ...this.formatProduct(p),
@@ -951,6 +958,7 @@ export class AdminCatalogService {
 
       return row;
     });
+    CatalogService.invalidateCache();
 
     return {
       success: true,
@@ -1007,6 +1015,7 @@ export class AdminCatalogService {
 
       return row;
     });
+    CatalogService.invalidateCache();
 
     return {
       success: true,
@@ -1031,6 +1040,7 @@ export class AdminCatalogService {
         code: existing.code,
       });
     });
+    CatalogService.invalidateCache();
 
     return {
       success: true,
