@@ -55,7 +55,43 @@ const ID_ALIASES: Record<string, string> = {
 
 @Injectable()
 export class CatalogService {
+  private static readonly CACHE_TTL_MS = 60_000;
+  private static readonly cache = new Map<string, { value: any; expiresAt: number }>();
+  private static readonly inFlight = new Map<string, Promise<any>>();
+
   constructor(private readonly prisma: PrismaService) {}
+
+  public static invalidateCache(): void {
+    CatalogService.cache.clear();
+  }
+
+  private async getCachedSingleflight<T>(key: string, loader: () => Promise<T>): Promise<T> {
+    if (process.env.NODE_ENV === 'test') {
+      return loader();
+    }
+    const now = Date.now();
+    const hit = CatalogService.cache.get(key);
+    if (hit && hit.expiresAt > now) {
+      return hit.value as T;
+    }
+    const pending = CatalogService.inFlight.get(key);
+    if (pending) {
+      return pending as Promise<T>;
+    }
+    const p = loader()
+      .then((val) => {
+        CatalogService.cache.set(key, {
+          value: val,
+          expiresAt: Date.now() + CatalogService.CACHE_TTL_MS,
+        });
+        return val;
+      })
+      .finally(() => {
+        CatalogService.inFlight.delete(key);
+      });
+    CatalogService.inFlight.set(key, p);
+    return p;
+  }
 
   private ensureDbConnected() {
     if (!this.prisma.isConnectedToDb) {
@@ -98,25 +134,27 @@ export class CatalogService {
   }
 
   private async loadCategoryStats() {
-    const [categories, groupedCounts] = await Promise.all([
-      this.prisma.category.findMany({
-        where: { isActive: true },
-        orderBy: [{ level: 'asc' }, { displayOrder: 'asc' }, { name: 'asc' }],
-      }),
-      this.prisma.product.groupBy({
-        by: ['categoryId'],
-        where: { listingStatus: 'ACTIVE' },
-        _count: { _all: true },
-      }),
-    ]);
+    return this.getCachedSingleflight('category-stats', async () => {
+      const [categories, groupedCounts] = await Promise.all([
+        this.prisma.category.findMany({
+          where: { isActive: true },
+          orderBy: [{ level: 'asc' }, { displayOrder: 'asc' }, { name: 'asc' }],
+        }),
+        this.prisma.product.groupBy({
+          by: ['categoryId'],
+          where: { listingStatus: 'ACTIVE' },
+          _count: { _all: true },
+        }),
+      ]);
 
-    const directCounts = new Map<string, number>();
-    for (const row of groupedCounts) {
-      directCounts.set(row.categoryId, row._count._all);
-    }
+      const directCounts = new Map<string, number>();
+      for (const row of groupedCounts) {
+        directCounts.set(row.categoryId, row._count._all);
+      }
 
-    const totalCounts = this.computeCategoryCounts(categories, directCounts);
-    return { categories, totalCounts };
+      const totalCounts = this.computeCategoryCounts(categories, directCounts);
+      return { categories, totalCounts };
+    });
   }
 
   private formatCategoryNode(cat: any, totalCounts: Map<string, number>, children: any[] = []) {
@@ -262,83 +300,113 @@ export class CatalogService {
 
   async getDarkStores() {
     this.ensureDbConnected();
-    const hubs = await this.prisma.darkStoreHub.findMany({
-      where: { isActive: true },
-      orderBy: [{ deliveryMinutes: 'asc' }, { name: 'asc' }],
+    return this.getCachedSingleflight('dark-stores', async () => {
+      const hubs = await this.prisma.darkStoreHub.findMany({
+        where: { isActive: true },
+        orderBy: [{ deliveryMinutes: 'asc' }, { name: 'asc' }],
+      });
+      return hubs.map((h) => ({
+        ...h,
+        maxRadiusKm: MAX_DARK_STORE_RADIUS_KM,
+      }));
     });
-    return hubs.map((h) => ({
-      ...h,
-      maxRadiusKm: MAX_DARK_STORE_RADIUS_KM,
-    }));
   }
 
   async getStores() {
     this.ensureDbConnected();
-    const [hubs, vendors] = await Promise.all([
-      this.prisma.darkStoreHub.findMany({
-        where: { isActive: true },
-        include: {
-          _count: { select: { products: true } },
-        },
-        orderBy: [{ deliveryMinutes: 'asc' }, { name: 'asc' }],
-      }),
-      this.prisma.vendor.findMany({
-        where: { status: 'ACTIVE' },
-        include: {
-          _count: { select: { products: true } },
-        },
-        orderBy: [{ createdAt: 'desc' }],
-      }),
-    ]);
+    return this.getCachedSingleflight('stores', async () => {
+      const [hubs, vendors] = await Promise.all([
+        this.prisma.darkStoreHub.findMany({
+          where: { isActive: true },
+          include: {
+            _count: { select: { products: true } },
+          },
+          orderBy: [{ deliveryMinutes: 'asc' }, { name: 'asc' }],
+        }),
+        this.prisma.vendor.findMany({
+          where: { status: 'ACTIVE' },
+          include: {
+            _count: { select: { products: true } },
+          },
+          orderBy: [{ createdAt: 'desc' }],
+        }),
+      ]);
 
-    const darkStores = hubs.map((h) => ({
-      id: h.id,
-      name: h.name,
-      type: 'DARK_STORE' as const,
-      subtitle: `${h.locality} • ${h.deliveryMinutes}-Min Express Drop`,
-      badge: `${h.deliveryMinutes}-MIN DROP`,
-      eta: `${h.deliveryMinutes} mins`,
-      locality: h.locality,
-      address: h.address,
-      lat: h.lat,
-      lng: h.lng,
-      deliveryMinutes: h.deliveryMinutes,
-      maxRadiusKm: MAX_DARK_STORE_RADIUS_KM,
-      productsCount: h._count?.products ?? 0,
-      isOnline: h.isActive,
-    }));
-
-    const boutiques = vendors
-      .filter((v) => v.id !== 'vend-affordz-official')
-      .map((v) => ({
-        id: v.id,
-        name: v.storeName,
-        type: 'VENDOR' as const,
-        subtitle: v.category || v.operatingHub || 'Partner Boutique',
-        badge: 'BOUTIQUE PARTNER',
-        eta: '2-4 days',
-        locality: v.operatingHub || '',
-        address: v.address || '',
-        lat: v.latitude ?? null,
-        lng: v.longitude ?? null,
-        deliveryMinutes: null,
-        productsCount: v._count?.products ?? 0,
-        isOnline: v.isOnline,
+      const darkStores = hubs.map((h) => ({
+        id: h.id,
+        name: h.name,
+        type: 'DARK_STORE' as const,
+        subtitle: `${h.locality} • ${h.deliveryMinutes}-Min Express Drop`,
+        badge: `${h.deliveryMinutes}-MIN DROP`,
+        eta: `${h.deliveryMinutes} mins`,
+        locality: h.locality,
+        address: h.address,
+        lat: h.lat,
+        lng: h.lng,
+        deliveryMinutes: h.deliveryMinutes,
+        maxRadiusKm: MAX_DARK_STORE_RADIUS_KM,
+        productsCount: h._count?.products ?? 0,
+        isOnline: h.isActive,
       }));
 
-    return [...darkStores, ...boutiques];
+      const boutiques = vendors
+        .filter((v) => v.id !== 'vend-affordz-official')
+        .map((v) => ({
+          id: v.id,
+          name: v.storeName,
+          type: 'VENDOR' as const,
+          subtitle: v.category || v.operatingHub || 'Partner Boutique',
+          badge: 'BOUTIQUE PARTNER',
+          eta: '2-4 days',
+          locality: v.operatingHub || '',
+          address: v.address || '',
+          lat: v.latitude ?? null,
+          lng: v.longitude ?? null,
+          deliveryMinutes: null,
+          productsCount: v._count?.products ?? 0,
+          isOnline: v.isOnline,
+        }));
+
+      return [...darkStores, ...boutiques];
+    });
   }
 
   async getActiveCoupons() {
     this.ensureDbConnected();
-    const now = new Date();
-    return this.prisma.coupon.findMany({
-      where: {
-        isActive: true,
-        startDate: { lte: now },
-        endDate: { gte: now },
-      },
-      orderBy: { createdAt: 'desc' },
+    return this.getCachedSingleflight('active-coupons', async () => {
+      const now = new Date();
+      return this.prisma.coupon.findMany({
+        where: {
+          isActive: true,
+          startDate: { lte: now },
+          endDate: { gte: now },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+    });
+  }
+
+  private async loadCatalogSnapshot() {
+    return this.getCachedSingleflight('active-catalog-snapshot', async () => {
+      const [rawProducts, allCategories] = await Promise.all([
+        this.prisma.product.findMany({
+          where: { listingStatus: 'ACTIVE' },
+          include: {
+            category: true,
+            vendor: { select: { id: true, storeName: true, operatingHub: true, address: true } },
+            darkStoreHub: true,
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+        this.prisma.category.findMany({
+          where: { isActive: true },
+          orderBy: [{ displayOrder: 'asc' }, { name: 'asc' }],
+        }),
+      ]);
+      return {
+        allProducts: rawProducts.map((p) => this.mapProductWithHub(p)),
+        allCategories,
+      };
     });
   }
 
@@ -349,22 +417,7 @@ export class CatalogService {
     const query = rawQuery.toLowerCase();
     const limit = Math.min(Math.max(Number(dto?.limit || 8), 1), 20);
 
-    const [allProductsRaw, allCategories] = await Promise.all([
-      this.prisma.product.findMany({
-        where: { listingStatus: 'ACTIVE' },
-        include: {
-          category: true,
-          vendor: true,
-          darkStoreHub: true,
-        },
-      }),
-      this.prisma.category.findMany({
-        where: { isActive: true },
-        orderBy: [{ displayOrder: 'asc' }, { name: 'asc' }],
-      }),
-    ]);
-
-    const allProducts = allProductsRaw.map((p) => this.mapProductWithHub(p));
+    const { allProducts, allCategories } = await this.loadCatalogSnapshot();
     const trending = [
       'Mulberry Silk',
       'Banarasi',
@@ -491,7 +544,10 @@ export class CatalogService {
       count: allProducts.filter((p) => p.brand === brand).length,
     }));
 
-    const instantProducts = await this.searchProducts({ search: rawQuery, limit: 4 });
+    const instantProducts = this.filterAndScoreProducts(allProducts, allCategories, {
+      search: rawQuery,
+      limit: 4,
+    });
 
     return {
       query: rawQuery,
@@ -511,22 +567,16 @@ export class CatalogService {
   async searchProducts(query?: GetProductsDto) {
     this.ensureDbConnected();
 
-    const [rawProducts, allCategories] = await Promise.all([
-      this.prisma.product.findMany({
-        where: { listingStatus: 'ACTIVE' },
-        include: {
-          category: true,
-          vendor: true,
-          darkStoreHub: true,
-        },
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.category.findMany({
-        where: { isActive: true },
-      }),
-    ]);
+    const { allProducts, allCategories } = await this.loadCatalogSnapshot();
+    return this.filterAndScoreProducts(allProducts, allCategories, query);
+  }
 
-    let products = rawProducts.map((p) => this.mapProductWithHub(p));
+  private filterAndScoreProducts(
+    snapshotProducts: any[],
+    allCategories: any[],
+    query?: GetProductsDto,
+  ) {
+    let products = [...snapshotProducts];
     const searchTerm = (query?.search || '').trim();
 
     if (searchTerm) {
@@ -731,22 +781,24 @@ export class CatalogService {
     const rawId = String(id).trim();
     const resolvedId = ID_ALIASES[rawId] || rawId;
 
-    const dbProduct = await this.prisma.product.findFirst({
-      where: {
-        OR: [{ id: resolvedId }, { id: rawId }, { sku: rawId }],
-      },
-      include: {
-        category: true,
-        vendor: true,
-        darkStoreHub: true,
-      },
+    return this.getCachedSingleflight(`product:${resolvedId}:${rawId}`, async () => {
+      const dbProduct = await this.prisma.product.findFirst({
+        where: {
+          OR: [{ id: resolvedId }, { id: rawId }, { sku: rawId }],
+        },
+        include: {
+          category: true,
+          vendor: true,
+          darkStoreHub: true,
+        },
+      });
+
+      if (!dbProduct) {
+        throw new NotFoundException(`Product with ID '${id}' not found.`);
+      }
+
+      return this.mapProductWithHub(dbProduct);
     });
-
-    if (!dbProduct) {
-      throw new NotFoundException(`Product with ID '${id}' not found.`);
-    }
-
-    return this.mapProductWithHub(dbProduct);
   }
 
   private mapProductWithHub(p: any) {

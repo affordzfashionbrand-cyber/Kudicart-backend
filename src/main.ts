@@ -1,6 +1,7 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import * as zlib from 'zlib';
 import { AppModule } from './app.module';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
@@ -28,6 +29,34 @@ async function bootstrap() {
   if (expressInstance?.disable) {
     expressInstance.disable('x-powered-by');
   }
+
+  // Lightweight gzip compression for JSON/text responses >= 1 KB
+  app.use((req: any, res: any, next: () => void) => {
+    const acceptEncoding = String(req.headers?.['accept-encoding'] || '');
+    if (!/\bgzip\b/i.test(acceptEncoding)) {
+      return next();
+    }
+    res.setHeader('Vary', 'Accept-Encoding');
+    const origJson = res.json.bind(res);
+    res.json = (body: any) => {
+      if (res.headersSent) return origJson(body);
+      try {
+        const serialized = JSON.stringify(body);
+        if (Buffer.byteLength(serialized, 'utf8') < 1024) {
+          return origJson(body);
+        }
+        const compressed = zlib.gzipSync(serialized, { level: 6 });
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Content-Length', String(compressed.length));
+        return res.send(compressed);
+      } catch {
+        return origJson(body);
+      }
+    };
+    next();
+  });
+
   app.use((_req: any, res: any, next: () => void) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');

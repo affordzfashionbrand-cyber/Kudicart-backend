@@ -11,6 +11,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { buildPhoneLookupCandidates, normalizeStoredPhone } from '../../common/utils/phone.util';
+import { invalidateAuthUserCache } from '../../common/guards/auth.guard';
 
 @Injectable()
 export class UsersService {
@@ -190,6 +191,7 @@ export class UsersService {
         where: { id: user.id },
         data: updateData,
       });
+      invalidateAuthUserCache(user.id);
 
       return {
         id: updated.id,
@@ -253,6 +255,7 @@ export class UsersService {
         },
       }),
     ]);
+    invalidateAuthUserCache(user.id);
 
     return {
       success: true,

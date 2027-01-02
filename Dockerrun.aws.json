@@ -1,0 +1,12 @@
+{
+  "AWSEBDockerrunVersion": "1",
+  "Image": {
+    "Name": "149320913732.dkr.ecr.ap-south-1.amazonaws.com/kudicart-backend:latest",
+    "Update": "true"
+  },
+  "Ports": [
+    {
+      "ContainerPort": 3001
+    }
+  ]
+}

@@ -134,6 +134,8 @@ model Address {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   orders         Order[]
+
+  @@index([userId, isDefault])
 }
 
 model Category {
@@ -272,6 +274,11 @@ model Product {
   orderItems        OrderItem[]
   reviews           Review[]
   banners           HomeBanner[]
+
+  @@index([listingStatus, createdAt])
+  @@index([categoryId, listingStatus])
+  @@index([vendorId, listingStatus])
+  @@index([colorGroupId])
 }
 
 model ProductStock {
@@ -342,6 +349,9 @@ model CartItem {
   quantity  Int      @default(1)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  @@index([cartId])
+  @@index([productId])
 }
 
 model CheckoutGroup {
@@ -475,6 +485,9 @@ model OrderItem {
   collectedAt       DateTime?
   appliedCommissionRate Float?
   commissionAmount      Float?
+
+  @@index([orderId])
+  @@index([productId])
 }
 
 model OrderStatusHistory {
@@ -486,6 +499,8 @@ model OrderStatusHistory {
   actorId   String?
   actorRole String?
   createdAt DateTime    @default(now())
+
+  @@index([orderId, createdAt])
 }
 
 model SupportTicket {

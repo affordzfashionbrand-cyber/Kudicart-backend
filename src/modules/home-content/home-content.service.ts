@@ -32,6 +32,7 @@ import {
 @Injectable()
 export class HomeContentService implements OnModuleInit {
   private readonly logger = new Logger(HomeContentService.name);
+  private readonly inFlightLayouts = new Map<string, Promise<any>>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -51,6 +52,7 @@ export class HomeContentService implements OnModuleInit {
   // CACHE INVALIDATION
   // =========================================================================
   async invalidateLayoutCache(): Promise<void> {
+    this.inFlightLayouts.clear();
     const genders = ['All', 'Men', 'Women', 'Kids', ''];
     for (const g of genders) {
       const key = g ? `${HOME_CONTENT_CACHE_PREFIX}:${g}` : HOME_CONTENT_CACHE_PREFIX;
@@ -154,81 +156,92 @@ export class HomeContentService implements OnModuleInit {
       this.logger.warn(`Redis get failed: ${err.message}. Proceeding to database query.`);
     }
 
-    // 2. Fetch active sections
-    const sections = await this.prisma.homeSectionConfig.findMany({
-      where: { isEnabled: true },
-      orderBy: { displayOrder: 'asc' },
-      include: {
-        items: {
-          where: { isActive: true },
+    // 2. Singleflight coalescing so concurrent cache misses share one DB fetch
+    const existingInFlight = this.inFlightLayouts.get(normalizedGender);
+    if (existingInFlight) {
+      return existingInFlight;
+    }
+
+    const fetchPromise = (async () => {
+      const now = new Date();
+      const [sections, placementSettings] = await Promise.all([
+        this.prisma.homeSectionConfig.findMany({
+          where: { isEnabled: true },
           orderBy: { displayOrder: 'asc' },
-        },
-      },
-    });
+          include: {
+            items: {
+              where: { isActive: true },
+              orderBy: { displayOrder: 'asc' },
+            },
+          },
+        }),
+        this.getBannerPlacementSettings(),
+      ]);
 
-    // 3. Fetch active APPROVED customer banners matching gender & enabled placements
-    const placementSettings = await this.getBannerPlacementSettings();
-    const visiblePlacements = Object.entries(placementSettings)
-      .filter(([, cfg]) => cfg.customerVisible !== false)
-      .map(([key]) => key);
+      const visiblePlacements = Object.entries(placementSettings)
+        .filter(([, cfg]) => cfg.customerVisible !== false)
+        .map(([key]) => key);
 
-    const now = new Date();
-    const banners = visiblePlacements.length === 0
-      ? []
-      : await this.prisma.homeBanner.findMany({
-      where: {
-        targetApp: 'CUSTOMER',
-        isActive: true,
-        status: 'APPROVED',
-        placement: { in: visiblePlacements as any },
-        OR: [
-          { targetGender: 'All' },
-          { targetGender: normalizedGender },
-        ],
-        AND: [
-          {
-            OR: [
-              { startDate: null },
-              { startDate: { lte: now } },
+      const [banners, bankOffers] = await Promise.all([
+        visiblePlacements.length === 0
+          ? Promise.resolve([])
+          : this.prisma.homeBanner.findMany({
+              where: {
+                targetApp: 'CUSTOMER',
+                isActive: true,
+                status: 'APPROVED',
+                placement: { in: visiblePlacements as any },
+                OR: [
+                  { targetGender: 'All' },
+                  { targetGender: normalizedGender },
+                ],
+                AND: [
+                  {
+                    OR: [{ startDate: null }, { startDate: { lte: now } }],
+                  },
+                  {
+                    OR: [{ endDate: null }, { endDate: { gte: now } }],
+                  },
+                ],
+              },
+              orderBy: { displayOrder: 'asc' },
+              include: {
+                category: { select: { id: true, name: true, slug: true } },
+                product: { select: { id: true, title: true, brand: true, price: true } },
+                vendor: { select: { id: true, storeName: true } },
+              },
+            }),
+        this.prisma.bankOffer.findMany({
+          where: {
+            isActive: true,
+            AND: [
+              {
+                OR: [{ validFrom: null }, { validFrom: { lte: now } }],
+              },
+              {
+                OR: [{ validTill: null }, { validTill: { gte: now } }],
+              },
             ],
           },
-          {
-            OR: [
-              { endDate: null },
-              { endDate: { gte: now } },
-            ],
-          },
-        ],
-      },
-      orderBy: { displayOrder: 'asc' },
-      include: {
-        category: { select: { id: true, name: true, slug: true } },
-        product: { select: { id: true, title: true, brand: true, price: true } },
-        vendor: { select: { id: true, storeName: true } },
-      },
-    });
+          orderBy: { displayOrder: 'asc' },
+        }),
+      ]);
 
-    // 4. Fetch active bank offers
-    const bankOffers = await this.prisma.bankOffer.findMany({
-      where: {
-        isActive: true,
-        AND: [
-          {
-            OR: [
-              { validFrom: null },
-              { validFrom: { lte: now } },
-            ],
-          },
-          {
-            OR: [
-              { validTill: null },
-              { validTill: { gte: now } },
-            ],
-          },
-        ],
-      },
-      orderBy: { displayOrder: 'asc' },
-    });
+      return { sections, banners, bankOffers };
+    })();
+
+    this.inFlightLayouts.set(normalizedGender, fetchPromise);
+    let sections: any[];
+    let banners: any[];
+    let bankOffers: any[];
+    try {
+      const res = await fetchPromise;
+      sections = res.sections;
+      banners = res.banners;
+      bankOffers = res.bankOffers;
+    } finally {
+      this.inFlightLayouts.delete(normalizedGender);
+    }
 
     // 5. Structure curated sections map
     const curatedSections: Record<string, any[]> = {};

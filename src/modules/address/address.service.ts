@@ -50,6 +50,18 @@ export class AddressService {
 
   async getAddresses(userId: string, currentUser?: AuthenticatedUser) {
     this.ensureDbConnected();
+    const hasCanonicalAuth =
+      Boolean(currentUser?.id) &&
+      currentUser!.id === userId &&
+      currentUser!.id !== currentUser!.firebaseUid;
+
+    if (hasCanonicalAuth) {
+      return this.prisma.address.findMany({
+        where: { userId: currentUser!.id },
+        orderBy: [{ isDefault: 'desc' }, { updatedAt: 'desc' }],
+      });
+    }
+
     const canonicalUserId = await this.resolveCanonicalUserId(userId, currentUser);
 
     return this.prisma.address.findMany({

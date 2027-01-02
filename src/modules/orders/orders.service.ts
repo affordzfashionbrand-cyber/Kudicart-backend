@@ -68,9 +68,13 @@ const ORDER_WITH_RELATIONS = {
   history: { orderBy: { createdAt: 'asc' as const } },
   address: true,
   vendor: {
-    include: {
-      user: true,
-      categoryCommissions: true,
+    select: {
+      id: true,
+      storeName: true,
+      latitude: true,
+      longitude: true,
+      notificationEmail: true,
+      address: true,
     },
   },
   driver: {
@@ -85,7 +89,6 @@ const ORDER_WITH_RELATIONS = {
   driverProfile: true,
   tryAndBuySession: true,
   dispatchAssignment: true,
-  checkoutGroup: true,
 };
 
 @Injectable()
@@ -1314,6 +1317,7 @@ export class OrdersService {
       where,
       include: ORDER_WITH_RELATIONS,
       orderBy: { createdAt: 'desc' },
+      take: 50,
     });
 
     return orders.map((o) => this.formatOrderResponse(o, role, userId));
