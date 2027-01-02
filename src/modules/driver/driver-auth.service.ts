@@ -62,6 +62,48 @@ export class DriverAuthService {
     return this.otpStore.get(cleanPhone)?.otp;
   }
 
+  async checkPhoneAvailability(phoneNumber: string) {
+    this.ensureDbConnected();
+    const cleanPhone = this.normalizeDigits(phoneNumber || '');
+    if (
+      cleanPhone.length < 10 ||
+      !/^[6-9]\d{9}$/.test(cleanPhone) ||
+      /^(\d)\1{9}$/.test(cleanPhone)
+    ) {
+      throw new BadRequestException(
+        'Enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.',
+      );
+    }
+
+    const formattedPhone = `+91 ${cleanPhone.slice(0, 5)} ${cleanPhone.slice(5)}`;
+    const candidates = buildPhoneLookupCandidates(formattedPhone);
+
+    const existingUser = await this.prisma.user.findFirst({
+      where: {
+        OR: candidates.map((phone) => ({ phone })),
+      },
+      select: { role: true, status: true },
+    });
+
+    if (existingUser && existingUser.role !== Role.DRIVER) {
+      return {
+        allowed: false,
+        role: existingUser.role,
+        message: `Account is registered as ${existingUser.role} and cannot sign in to the Driver portal`,
+      };
+    }
+
+    if (existingUser && existingUser.role === Role.DRIVER && existingUser.status !== 'ACTIVE') {
+      return {
+        allowed: false,
+        role: existingUser.role,
+        message: 'Driver account is inactive or suspended',
+      };
+    }
+
+    return { allowed: true };
+  }
+
   async sendOtp(phoneNumber: string) {
     this.ensureDevOtpEnabled();
 

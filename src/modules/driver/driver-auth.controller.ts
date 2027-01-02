@@ -24,6 +24,17 @@ import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-
 export class DriverAuthController {
   constructor(private readonly authService: DriverAuthService) {}
 
+  @Post('check-phone')
+  @HttpCode(HttpStatus.OK)
+  @RateLimit({ points: 30, duration: 60 })
+  async checkPhone(@Body() dto: DriverSendOtpDto) {
+    const raw = dto.phoneNumber || dto.phone;
+    if (!raw) {
+      throw new BadRequestException('Enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.');
+    }
+    return this.authService.checkPhoneAvailability(raw);
+  }
+
   @Post('send-otp')
   @HttpCode(HttpStatus.OK)
   @RateLimit({ points: 15, duration: 60 })
